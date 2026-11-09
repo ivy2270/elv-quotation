@@ -38,6 +38,7 @@ createApp({
   setup() {
     const v = ref(null);
     const error = ref('');
+    const expired = ref(null);
 
     const n = (x) => (x === null || x === undefined || x === '' ? '' : Number(x).toLocaleString('zh-TW'));
     const dt = (s) => (s ? new Date(String(s).replace(' ', 'T') + 'Z').toLocaleDateString('zh-TW') : '');
@@ -58,6 +59,7 @@ createApp({
           throw new Error('連結不完整');
         }
         const data = await res.json().catch(() => ({}));
+        if (res.status === 410 && data.expired) { expired.value = data; return; }
         if (!res.ok) throw new Error(data.error || '無法開啟報價單');
         v.value = data;
         document.title = `${data.quote_no} 報價單 ${data.customer.name}`; // 另存 PDF 時的預設檔名
@@ -81,14 +83,24 @@ createApp({
     const company = computed(() => (v.value && v.value.company) || {});
     const hasBank = computed(() => company.value.bank_name || company.value.bank_account);
 
-    return { v, error, sections, company, hasBank, n, dt, ymd, mode: token ? 'public' : 'internal' };
+    return { v, error, expired, sections, company, hasBank, n, dt, ymd, mode: token ? 'public' : 'internal' };
   },
   template: `
   <div v-if="error" class="max-w-xl mx-auto mt-24 px-4 text-center text-gray-600">{{ error }}</div>
 
+  <div v-else-if="expired" class="max-w-xl mx-auto mt-24 px-4 text-center">
+    <div class="text-lg font-bold text-gray-700">這個報價連結已過期</div>
+    <p class="text-gray-500 mt-2">報價內容可能已經調整，如需最新報價，請與我們聯絡。</p>
+    <div v-if="expired.company && (expired.company.name || expired.company.phone || expired.company.email)" class="mt-4 text-gray-700">
+      <div v-if="expired.company.name" class="font-medium">{{ expired.company.name }}</div>
+      <div v-if="expired.company.phone">電話：{{ expired.company.phone }}</div>
+      <div v-if="expired.company.email">{{ expired.company.email }}</div>
+    </div>
+  </div>
+
   <div v-else-if="v" class="py-3 md:py-8">
     <div class="no-print max-w-[210mm] mx-auto px-3 mb-3 flex items-center justify-between gap-2">
-      <div class="text-sm text-gray-500"><span v-if="mode === 'internal'">內部預覽 · </span>{{ v.quote_no }}</div>
+      <div class="text-sm text-gray-500"><span v-if="mode === 'internal'">內部預覽 · </span>{{ v.quote_no }}<span v-if="mode === 'public' && v.share_expires_at">　此連結有效至 {{ ymd(v.share_expires_at) }}</span></div>
       <button class="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm" onclick="window.print()">列印 / 另存 PDF</button>
     </div>
     <div v-if="v.status === 'draft'" class="no-print max-w-[210mm] mx-auto mb-3 px-3">
@@ -164,17 +176,20 @@ createApp({
         </table>
       </div>
 
-      <!-- 合計 -->
+      <!-- 合計：專案價是折讓後的價格。折讓金額那一行預設不顯示；有折讓時仍列出明細小計，客戶可自行推算 -->
       <div class="keep flex justify-end mt-3">
         <table class="text-[13px] w-full md:w-72">
-          <tr><td class="px-2 py-0.5 text-gray-600">明細小計</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.subtotal) }}</td></tr>
+          <tr v-if="v.totals.discount_amount > 0">
+            <td class="px-2 py-0.5 text-gray-600">明細小計</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.subtotal) }}</td></tr>
           <tr v-if="v.show_discount_line && v.totals.discount_amount > 0">
             <td class="px-2 py-0.5 text-gray-600">優惠折讓</td><td class="px-2 py-0.5 text-right">−{{ n(v.totals.discount_amount) }}</td></tr>
-          <tr><td class="px-2 py-0.5 text-gray-600">未稅金額</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.net_amount) }}</td></tr>
-          <tr v-if="v.invoice_flag"><td class="px-2 py-0.5 text-gray-600">營業稅 5%</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.tax_amount) }}</td></tr>
+          <tr v-if="v.invoice_flag">
+            <td class="px-2 py-0.5 text-gray-600">專案價（未稅）</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.net_amount) }}</td></tr>
+          <tr v-if="v.invoice_flag">
+            <td class="px-2 py-0.5 text-gray-600">營業稅 5%</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.tax_amount) }}</td></tr>
           <tr class="border-t-2 border-gray-800 text-base font-bold">
-            <td class="px-2 py-1">{{ v.invoice_flag ? '含稅總計' : '總計（未稅）' }}</td>
-            <td class="px-2 py-1 text-right">NT$ {{ n(v.totals.total_amount) }}</td></tr>
+            <td class="px-2 py-1">{{ v.invoice_flag ? '含稅總計' : '專案價（未稅）' }}</td>
+            <td class="px-2 py-1 text-right">NT$ {{ n(v.invoice_flag ? v.totals.total_amount : v.totals.net_amount) }}</td></tr>
         </table>
       </div>
       <p v-if="!v.invoice_flag" class="keep text-right text-xs text-gray-500 mt-1">本報價為未稅價格，如需開立發票，另加 5% 營業稅。</p>

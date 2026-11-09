@@ -91,7 +91,111 @@ export default {
         paid_at: todayTW(),
         method: 'transfer',
         note: '',
+        show_summary: false, // 收據預設不顯示總額與未收；admin 確認金額已定案再勾選
       };
+    }
+
+    // ───── 請款單 ─────
+    const REQ_SHARE_LABEL = { active: '連結啟用中', disabled: '連結已停用', expired: '連結已過期' };
+    const REQ_SHARE_CLASS = { active: 'bg-green-100 text-green-700', disabled: 'bg-gray-100 text-gray-700', expired: 'bg-amber-100 text-amber-700' };
+    const reqDlg = ref(null);
+    const reqError = ref('');
+    const reqSaving = ref(false);
+    const reqShareDlg = ref(null);
+    const todayStr = todayTW();
+    const pageBase = () => location.href.replace(/#.*$/, '').replace(/[^/]*$/, '');
+    const billUrl = (query) => pageBase() + 'bill.html?' + query;
+    const openBill = (id) => window.open(billUrl('b=' + id), '_blank');
+
+    // 沒有採用版本就不能開請款單
+    const canRequest = computed(() => !!detail.value && detail.value.project.adopted_quote_id !== null);
+
+    function openReq() {
+      reqError.value = '';
+      const s = detail.value.summary;
+      const hasPaid = activePayments.value.length > 0;
+      // 第一次預設請訂金（金額自己填）；之後預設請尾款，金額帶入未收餘額（可以修改，例如只請期中款）
+      reqDlg.value = {
+        type: hasPaid ? 'final' : 'deposit',
+        amount: hasPaid && s.outstanding > 0 ? s.outstanding : '',
+        issued_at: todayTW(),
+        due_date: '',
+        note: '',
+      };
+    }
+
+    async function saveReq() {
+      reqError.value = '';
+      const d = reqDlg.value;
+      const amt = Math.round(Number(d.amount));
+      if (!(amt > 0)) { reqError.value = '請輸入大於 0 的請款金額'; return; }
+      if (!d.issued_at) { reqError.value = '請選擇開立日期'; return; }
+
+      let confirmOver = false;
+      const s = detail.value.summary;
+      if (s.outstanding !== null && amt > s.outstanding) {
+        if (!confirm(`這張請款單 ${fmt(amt)} 超過未收餘額 ${fmt(Math.max(s.outstanding, 0))}，確定要開立嗎？`)) return;
+        confirmOver = true;
+      }
+
+      reqSaving.value = true;
+      try {
+        const res = await api('/api/projects/' + props.id + '/requests', {
+          method: 'POST',
+          body: JSON.stringify({ type: d.type, amount: amt, issued_at: d.issued_at, due_date: d.due_date, note: d.note, confirm_overpay: confirmOver }),
+        });
+        reqDlg.value = null;
+        toast('已開立請款單 ' + res.request_no);
+        await loadDetail();
+        if (confirm('請款單 ' + res.request_no + ' 已開立，要現在列印嗎？')) openBill(res.id);
+      } catch (e) { reqError.value = e.message; }
+      reqSaving.value = false;
+    }
+
+    async function voidReq(rq) {
+      const reason = prompt(`作廢請款單 ${rq.request_no}（${fmt(rq.amount)}）\n請輸入作廢原因（必填）：`);
+      if (reason === null) return;
+      if (!reason.trim()) { toast('作廢原因必填'); return; }
+      try {
+        await api('/api/requests/' + rq.id + '/void', { method: 'POST', body: JSON.stringify({ reason }) });
+        toast('已作廢');
+        await loadDetail();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function copyBillLink(rq) {
+      const url = billUrl('t=' + rq.share_token);
+      try { await navigator.clipboard.writeText(url); toast('已複製分享連結'); }
+      catch { prompt('請複製這個連結', url); }
+    }
+
+    async function stopBillShare(rq) {
+      if (!confirm('停用後，客戶用這個連結會看不到請款單。確定停用？')) return;
+      try {
+        await api('/api/requests/' + rq.id + '/share', { method: 'POST', body: JSON.stringify({ enabled: false }) });
+        toast('分享連結已停用');
+        await loadDetail();
+      } catch (e) { toast(e.message); }
+    }
+
+    function openBillShare(rq) {
+      reqShareDlg.value = { rq, mode: rq.share_expires_at ? 'custom' : 'none', date: rq.share_expires_at && rq.share_expires_at >= todayTW() ? rq.share_expires_at : '', error: '' };
+    }
+
+    async function saveBillShare() {
+      const d = reqShareDlg.value;
+      d.error = '';
+      const body = { mode: d.mode };
+      if (d.mode === 'custom') {
+        if (!d.date) { d.error = '請選擇日期'; return; }
+        body.expires_at = d.date;
+      }
+      try {
+        await api('/api/requests/' + d.rq.id + '/share', { method: 'POST', body: JSON.stringify(body) });
+        reqShareDlg.value = null;
+        toast('分享連結已設定並啟用');
+        await loadDetail();
+      } catch (e) { d.error = e.message; }
     }
 
     function receiptUrl(id) {
@@ -119,7 +223,7 @@ export default {
       try {
         const res = await api('/api/projects/' + props.id + '/payments', {
           method: 'POST',
-          body: JSON.stringify({ type: p.type, amount: amt, paid_at: p.paid_at, method: p.method, note: p.note, confirm_overpay: confirmOver }),
+          body: JSON.stringify({ type: p.type, amount: amt, paid_at: p.paid_at, method: p.method, note: p.note, confirm_overpay: confirmOver, show_summary: isAdmin.value && p.show_summary }),
         });
         pay.value = null;
         toast('已登記收款，收據 ' + res.receipt_no);
@@ -127,6 +231,15 @@ export default {
         if (confirm('收據 ' + res.receipt_no + ' 已開立，要現在列印嗎？')) openReceipt(res.id);
       } catch (e) { payError.value = e.message; }
       paying.value = false;
+    }
+
+    // 收據是否顯示總額與未收餘額：只是顯示開關，不改任何金額與帳務
+    async function toggleSummary(pm) {
+      try {
+        await api('/api/payments/' + pm.id + '/summary', { method: 'POST', body: JSON.stringify({ show: !pm.show_summary }) });
+        toast(pm.show_summary ? '收據已改為不顯示總額與未收' : '收據已改為顯示總額與未收');
+        await loadDetail();
+      } catch (e) { toast(e.message); }
     }
 
     async function voidPay(pm) {
@@ -207,19 +320,34 @@ export default {
       } catch (e) { npError.value = e.message; }
     }
 
-    onMounted(() => { if (props.id) loadDetail(); else load(); });
+    // 距離上次備份太久（或從沒備份過）時，提醒 admin
+    const backupWarn = ref(null);
+    async function checkBackup() {
+      if (!isAdmin.value) return;
+      try {
+        const b = await api('/api/admin/backup/status');
+        if (b.overdue) backupWarn.value = b.last_backup_at ? `已經 ${b.days_since} 天沒有備份資料了` : '還沒有備份過資料';
+      } catch { /* 提醒不重要，失敗就略過 */ }
+    }
+
+    onMounted(() => { if (props.id) loadDetail(); else { load(); checkBackup(); } });
 
     return {
       list, total, limit, offset, q, statusFilter, loading, detail, np, npError, edit, editError, statusOptions,
       fmt, dateStr, STATUS, STATUS_CLASS, QUOTE_STATUS, QUOTE_STATUS_CLASS, PAY_TYPE, PAY_METHOD,
       onSearch, reload, page, changeStatus, openEdit, saveEdit, openNew, onCustSearch, createProject, newQuote,
-      isAdmin, pay, payError, paying, showSettle, openPay, savePay, voidPay, openReceipt, markSettled,
+      isAdmin, pay, payError, paying, showSettle, openPay, savePay, voidPay, toggleSummary, openReceipt, markSettled, backupWarn,
+      todayStr, REQ_SHARE_LABEL, REQ_SHARE_CLASS, reqDlg, reqError, reqSaving, reqShareDlg, canRequest,
+      openReq, saveReq, voidReq, openBill, copyBillLink, stopBillShare, openBillShare, saveBillShare,
     };
   },
   template: `
   <div>
     <!-- 列表 -->
     <div v-if="!id">
+      <a v-if="backupWarn" href="#/settings" class="block bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-lg px-3 py-2 mb-3">
+        ⚠ {{ backupWarn }}，建議到「設定」下載一份備份。
+      </a>
       <div class="flex flex-wrap gap-2 mb-3">
         <input class="inp md:w-96" v-model="q" @input="onSearch" placeholder="搜尋案件編號、案件名稱、客戶、地址">
         <select class="inp w-auto" v-model="statusFilter" @change="reload">
@@ -319,6 +447,38 @@ export default {
       </div>
 
       <div class="flex items-center justify-between mt-5 mb-2">
+        <h3 class="font-bold">請款單（{{ detail.requests.length }}）</h3>
+        <button class="btn btn-primary" :disabled="!canRequest" @click="openReq">＋ 新增請款單</button>
+      </div>
+      <p v-if="!canRequest" class="text-xs text-amber-600 mb-2">要先在報價單按「採用此版本」，才能開立請款單。</p>
+      <div class="space-y-2">
+        <div v-for="rq in detail.requests" :key="rq.id" class="card">
+          <div class="flex items-start justify-between gap-2" :class="{ 'opacity-50': rq.voided }">
+            <div class="min-w-0">
+              <div class="text-sm">
+                <span class="font-mono">{{ rq.request_no }}</span>　{{ PAY_TYPE[rq.type] }}<span v-if="rq.voided" class="text-red-600 ml-1">（已作廢）</span>
+              </div>
+              <div class="text-xs text-gray-500">開立 {{ rq.issued_at }}<span v-if="rq.due_date"> · 付款期限 {{ rq.due_date }}</span> · 依據 {{ rq.quote_no }}</div>
+              <div v-if="rq.voided && rq.void_reason" class="text-xs text-red-600 mt-0.5 break-words">作廢原因：{{ rq.void_reason }}</div>
+            </div>
+            <div class="font-semibold shrink-0" :class="{ 'line-through': rq.voided }">{{ fmt(rq.amount) }}</div>
+          </div>
+          <div v-if="!rq.voided" class="mt-1">
+            <span class="text-xs px-2 py-0.5 rounded-full" :class="REQ_SHARE_CLASS[rq.share_state]">{{ REQ_SHARE_LABEL[rq.share_state] }}</span>
+            <span class="text-xs text-gray-500 ml-1">{{ rq.share_expires_at ? '有效至 ' + rq.share_expires_at : '不限期' }}</span>
+          </div>
+          <div class="flex flex-wrap gap-x-5 mt-2 text-sm">
+            <button class="text-blue-600 py-1" @click="openBill(rq.id)">列印 / PDF</button>
+            <button v-if="!rq.voided" class="text-blue-600 py-1" @click="copyBillLink(rq)">複製分享連結</button>
+            <button v-if="!rq.voided && rq.share_state === 'active'" class="text-gray-600 py-1" @click="stopBillShare(rq)">停用連結</button>
+            <button v-if="!rq.voided && isAdmin" class="text-gray-600 py-1" @click="openBillShare(rq)">{{ rq.share_state === 'active' ? '調整期限' : '重新開啟' }}</button>
+            <button v-if="!rq.voided && isAdmin" class="text-red-600 py-1" @click="voidReq(rq)">作廢</button>
+          </div>
+        </div>
+        <p v-if="!detail.requests.length" class="text-sm text-gray-400">尚無請款單</p>
+      </div>
+
+      <div class="flex items-center justify-between mt-5 mb-2">
         <h3 class="font-bold">收款記錄（{{ detail.payments.length }}）</h3>
         <button class="btn btn-primary" @click="openPay">＋ 新增收款</button>
       </div>
@@ -333,7 +493,7 @@ export default {
           <div class="flex items-start justify-between gap-2" :class="{ 'opacity-50': pm.voided }">
             <div class="min-w-0">
               <div class="text-sm">{{ PAY_TYPE[pm.type] }}<span v-if="pm.voided" class="text-red-600 ml-1">（已作廢）</span></div>
-              <div class="text-xs text-gray-500">{{ pm.paid_at }} · {{ PAY_METHOD[pm.method] }} · <span class="font-mono">{{ pm.receipt_no }}</span></div>
+              <div class="text-xs text-gray-500">{{ pm.paid_at }} · {{ PAY_METHOD[pm.method] }} · <span class="font-mono">{{ pm.receipt_no }}</span><span v-if="pm.show_summary" class="ml-1 text-blue-600">· 收據顯示總額</span></div>
               <div v-if="pm.note" class="text-xs text-gray-500 mt-0.5 break-words">{{ pm.note }}</div>
               <div v-if="pm.voided && pm.void_reason" class="text-xs text-red-600 mt-0.5 break-words">作廢原因：{{ pm.void_reason }}</div>
             </div>
@@ -341,10 +501,71 @@ export default {
           </div>
           <div class="flex gap-5 mt-2 text-sm">
             <button class="text-blue-600 py-1" @click="openReceipt(pm.id)">列印收據</button>
+            <button v-if="isAdmin && !pm.voided" class="text-gray-600 py-1" @click="toggleSummary(pm)">{{ pm.show_summary ? '收據改為不顯示總額' : '收據改為顯示總額' }}</button>
             <button v-if="isAdmin && !pm.voided" class="text-red-600 py-1" @click="voidPay(pm)">作廢</button>
           </div>
         </div>
         <p v-if="!detail.payments.length" class="text-sm text-gray-400">尚無收款記錄，按「新增收款」登記並開立收據</p>
+      </div>
+    </div>
+
+    <!-- 新增請款單 -->
+    <div v-if="reqDlg" class="modal-wrap" @click.self="reqDlg = null">
+      <div class="modal-box">
+        <h2 class="text-lg font-bold mb-1">新增請款單</h2>
+        <p class="text-xs text-gray-500 mb-4">以目前採用的報價版本為基準。開立後不能修改，只能作廢重開。</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+          <label>款項類型
+            <select v-model="reqDlg.type" class="inp mt-1">
+              <option v-for="(label, key) in PAY_TYPE" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label>本次請款金額
+            <input v-model="reqDlg.amount" type="number" inputmode="numeric" min="1" class="inp mt-1">
+          </label>
+          <label>開立日期
+            <input v-model="reqDlg.issued_at" type="date" class="inp mt-1">
+          </label>
+          <label>付款期限（可不填）
+            <input v-model="reqDlg.due_date" type="date" :min="reqDlg.issued_at" class="inp mt-1">
+          </label>
+          <label class="sm:col-span-2">備註（會印在請款單上）
+            <input v-model="reqDlg.note" class="inp mt-1">
+          </label>
+        </div>
+        <p class="text-xs text-gray-500 mt-3">
+          採用版本總額 {{ fmt(detail.summary.adopted_total) }}，已收 {{ fmt(detail.summary.paid_total) }}，未收 {{ fmt(Math.max(detail.summary.outstanding, 0)) }}。
+          金額預設帶入未收餘額，只請期中款等部分款項時請自行修改。
+        </p>
+        <p class="text-xs text-gray-500 mt-1">請款單上「總價」顯示明細小計，已收款項逐筆列出，折讓不另外寫出，而是體現在本次請款金額。</p>
+        <p v-if="reqError" class="text-sm text-red-600 mt-3">{{ reqError }}</p>
+        <div class="flex justify-end gap-2 mt-5">
+          <button class="btn" @click="reqDlg = null">取消</button>
+          <button class="btn btn-primary" :disabled="reqSaving" @click="saveReq">開立請款單</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 請款單分享連結期限（admin） -->
+    <div v-if="reqShareDlg" class="modal-wrap" @click.self="reqShareDlg = null">
+      <div class="modal-box">
+        <h2 class="text-lg font-bold mb-1">請款單分享連結期限</h2>
+        <p class="text-xs text-gray-500 mb-4">{{ reqShareDlg.rq.request_no }}。儲存後連結會（重新）啟用，連結網址不變。期限當天仍可開啟，隔天起客戶會看到「連結已過期」。</p>
+        <div class="space-y-3 text-sm">
+          <label class="flex items-start gap-2">
+            <input type="radio" value="custom" v-model="reqShareDlg.mode" class="mt-1">
+            <span>自訂日期（最後有效日）
+              <input type="date" v-model="reqShareDlg.date" :min="todayStr" :disabled="reqShareDlg.mode !== 'custom'" class="inp mt-1 md:w-60"></span>
+          </label>
+          <label class="flex items-start gap-2">
+            <input type="radio" value="none" v-model="reqShareDlg.mode" class="mt-1"><span>不限期</span>
+          </label>
+        </div>
+        <p v-if="reqShareDlg.error" class="text-sm text-red-600 mt-3">{{ reqShareDlg.error }}</p>
+        <div class="flex justify-end gap-2 mt-5">
+          <button class="btn" @click="reqShareDlg = null">取消</button>
+          <button class="btn btn-primary" @click="saveBillShare">儲存並啟用</button>
+        </div>
       </div>
     </div>
 
@@ -372,6 +593,11 @@ export default {
           </label>
           <label class="sm:col-span-2">備註（例：匯款帳號後五碼、支票號碼）
             <input v-model="pay.note" class="inp mt-1">
+          </label>
+          <label v-if="isAdmin" class="sm:col-span-2 flex items-start gap-2">
+            <input type="checkbox" v-model="pay.show_summary" class="mt-1">
+            <span>收據上顯示採用報價總額、累計已收與未收餘額
+              <span class="block text-xs text-gray-500">預設不顯示，收據只寫這一筆收了多少。金額還可能追加或調整時建議不要勾選，之後確定了可以在這筆收款上改成顯示。</span></span>
           </label>
         </div>
         <p v-if="detail.summary.outstanding !== null" class="text-xs text-gray-500 mt-3">

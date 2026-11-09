@@ -1,4 +1,5 @@
 import { store, api, toast } from '../store.js';
+import { buildSql, buildJson, twStamp } from '../backup-util.js';
 
 const { ref, reactive, computed, onMounted } = Vue;
 
@@ -37,14 +38,14 @@ export default {
       error.value = '';
       try {
         const bmp = await createImageBitmap(file);
-        for (const max of [300, 220, 160]) {
+        for (const max of [300, 220, 160, 120, 90]) {
           const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
           const c = document.createElement('canvas');
           c.width = Math.max(1, Math.round(bmp.width * scale));
           c.height = Math.max(1, Math.round(bmp.height * scale));
           c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
           const url = c.toDataURL('image/png');
-          if (url.length <= 140000) { form.stamp = url; form.stampChanged = true; return; }
+          if (url.length <= 55000) { form.stamp = url; form.stampChanged = true; return; }
         }
         error.value = '這張圖片太複雜，縮小後仍然太大，請換一張（建議去背的簡單印章圖）';
       } catch { error.value = '無法讀取這個圖片檔'; }
@@ -72,8 +73,72 @@ export default {
       saving.value = false;
     }
 
-    onMounted(load);
-    return { isAdmin, form, saving, error, onStamp, clearStamp, save };
+    // ───── 資料備份（admin）─────
+    const backup = reactive({ last: null, days: null, overdue: false, busy: false, progress: '' });
+
+    async function loadBackupStatus() {
+      try {
+        const b = await api('/api/admin/backup/status');
+        backup.last = b.last_backup_at;
+        backup.days = b.days_since;
+        backup.overdue = b.overdue;
+      } catch { /* 非 admin 或網路問題，略過 */ }
+    }
+
+    const lastBackupText = computed(() => {
+      if (!backup.last) return '尚未備份過';
+      const d = new Date(backup.last).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+      return `${d}（${backup.days === 0 ? '今天' : backup.days + ' 天前'}）`;
+    });
+
+    function download(filename, content, mime) {
+      const url = URL.createObjectURL(new Blob([content], { type: mime + ';charset=utf-8' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    // 逐張資料表、逐頁讀取，在瀏覽器組成檔案下載（避免 Worker 一次處理太多資料而逾時）
+    async function runBackup(formats) {
+      if (backup.busy) return;
+      backup.busy = true;
+      try {
+        backup.progress = '讀取資料表清單…';
+        const meta = await api('/api/admin/backup/tables');
+        const data = {};
+        for (const t of meta.tables) {
+          let offset = 0;
+          const rows = [];
+          let columns = [];
+          while (offset !== null) {
+            backup.progress = `讀取 ${t.name}（${rows.length} / ${t.count}）`;
+            const page = await api('/api/admin/backup/table?name=' + encodeURIComponent(t.name) + '&offset=' + offset);
+            columns = page.columns;
+            rows.push(...page.rows);
+            offset = page.next_offset;
+          }
+          data[t.name] = { columns, rows };
+        }
+        const names = meta.tables.map((t) => t.name);
+        const exportedAt = new Date().toISOString();
+        const stamp = twStamp();
+        backup.progress = '產生檔案…';
+        if (formats.includes('sql')) download(`quotation-backup-${stamp}.sql`, buildSql(names, data, exportedAt), 'text/plain');
+        if (formats.includes('json')) download(`quotation-backup-${stamp}.json`, buildJson(meta.schema, data, exportedAt), 'application/json');
+        await api('/api/admin/backup/done', { method: 'POST', body: '{}' });
+        toast('備份已下載，請把檔案存放到安全的地方');
+        await loadBackupStatus();
+      } catch (e) { toast(e.message); }
+      backup.busy = false;
+      backup.progress = '';
+    }
+
+    onMounted(() => { load(); loadBackupStatus(); });
+    return { isAdmin, form, saving, error, onStamp, clearStamp, save, backup, lastBackupText, runBackup };
   },
   template: `
   <div>
@@ -113,7 +178,7 @@ export default {
           <div class="text-sm space-y-2">
             <input type="file" accept="image/png,image/jpeg,image/webp" @change="onStamp">
             <div><button v-if="form.stamp" class="text-red-600" @click="clearStamp">移除印章</button></div>
-            <p class="text-xs text-gray-500">建議使用去背的 PNG。系統會自動縮小。更換印章只影響之後送出的報價單，已送出的版本維持當時的印章。</p>
+            <p class="text-xs text-gray-500">建議使用去背的 PNG（圖案簡單、顏色少的檔案會比較小）。系統會自動縮小。更換印章只影響之後送出的報價單與開立的收據，已送出的版本維持當時的印章。</p>
           </div>
         </div>
       </div>
@@ -131,6 +196,24 @@ export default {
 
       <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
       <button class="btn btn-primary" :disabled="saving" @click="save">儲存設定</button>
+
+      <div class="card mt-6">
+        <h3 class="font-bold mb-2">資料備份</h3>
+        <p class="text-sm">上次備份：{{ lastBackupText }}</p>
+        <p v-if="backup.overdue" class="text-sm text-amber-600 mt-1">⚠ 超過 30 天沒有備份，建議現在備份一份。</p>
+        <div class="flex flex-wrap gap-2 mt-3">
+          <button class="btn btn-primary" :disabled="backup.busy" @click="runBackup(['sql', 'json'])">下載備份（SQL ＋ JSON）</button>
+          <button class="btn" :disabled="backup.busy" @click="runBackup(['sql'])">只下載 SQL</button>
+          <button class="btn" :disabled="backup.busy" @click="runBackup(['json'])">只下載 JSON</button>
+        </div>
+        <p v-if="backup.progress" class="text-xs text-gray-500 mt-2">{{ backup.progress }}</p>
+        <ul class="text-xs text-gray-500 mt-3 space-y-1 list-disc pl-4">
+          <li><b>SQL</b>：可以直接還原（先用 schema.sql 建立空資料表，再執行這個檔案，步驟見 README）。<b>JSON</b>：方便閱讀與檢查。</li>
+          <li>一次下載兩個檔案時，瀏覽器可能會詢問是否允許下載多個檔案，請選允許。</li>
+          <li>備份檔含有全部客戶資料、成本、使用者 email 與分享連結代碼，請存放在自己的雲端硬碟或外接硬碟，不要傳給不相關的人。</li>
+          <li>還原功能不放在畫面上，避免誤按覆蓋資料，需要時用指令操作。</li>
+        </ul>
+      </div>
     </div>
   </div>
   `,

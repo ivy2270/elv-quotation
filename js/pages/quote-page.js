@@ -1,4 +1,5 @@
 import { store, api, toast, fmt, QUOTE_STATUS, QUOTE_STATUS_CLASS } from '../store.js';
+import { buildQuoteWorkbook } from '../excel-util.js';
 
 const { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
 
@@ -23,9 +24,9 @@ export default {
       valid_until: '',
       terms: '',
       note: '',
-      show_discount_line: true,
+      show_discount_line: false, // 預設不顯示「優惠折讓」金額
       discount: 0,        // 折讓金額（差額），資料庫存的是這個
-      finalInput: '',     // 使用者輸入的「議價後未稅金額」原始字串
+      finalInput: '',     // 使用者輸入的「專案價」原始字串
       typedSubtotal: 0,   // 輸入議價金額當下的明細小計，用來偵測之後小計是否變動
       items: [],
     });
@@ -210,7 +211,7 @@ export default {
     }
 
     function check() {
-      if (discountInvalid.value) { toast('議價後金額不能高於明細小計'); return false; }
+      if (discountInvalid.value) { toast('專案價不能高於明細小計'); return false; }
       const bad = form.items.findIndex((i) => !i.name.trim());
       if (bad >= 0) { toast('有明細缺少品名，請填寫或刪除'); return false; }
       return true;
@@ -279,13 +280,65 @@ export default {
       } catch { prompt('請複製這個連結', url); }
     }
 
-    async function toggleShare() {
-      const on = !data.value.quote.share_enabled;
-      if (!on && !confirm('停用後，客戶用這個連結會看不到報價單。確定停用？')) return;
+    // ───── 分享連結：停用（所有人）、設定期限與重新開啟（admin） ─────
+    const SHARE_LABEL = { active: '啟用中', disabled: '已停用', expired: '已過期' };
+    const SHARE_CLASS = { active: 'bg-green-100 text-green-700', disabled: 'bg-gray-100 text-gray-700', expired: 'bg-amber-100 text-amber-700' };
+    const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const ymd = (d) => (d ? String(d).replace(/-/g, '/') : '');
+    const isAdmin = computed(() => !!store.user && store.user.role === 'admin');
+    const shareDlg = ref(null);
+
+    const shareExpiryText = computed(() => {
+      const q = data.value && data.value.quote;
+      if (!q || !q.share_token) return '';
+      if (!q.share_expires_at) return '期限：不限期';
+      return '期限：' + ymd(q.share_expires_at) + (q.share_expiry_mode === 'valid_until' ? '（跟隨報價有效期限）' : '（自訂）') + '，當天仍可開啟';
+    });
+
+    function openShareDlg() {
+      const q = data.value.quote;
+      const ok = !!q.valid_until && q.valid_until >= today;
+      let mode = q.share_expiry_mode === 'none' ? 'none' : q.share_expiry_mode === 'valid_until' && ok ? 'valid_until' : 'custom';
+      shareDlg.value = { mode, date: q.share_expires_at && q.share_expires_at >= today ? q.share_expires_at : '', validUntilOk: ok, error: '' };
+    }
+
+    async function saveShare() {
+      const d = shareDlg.value;
+      d.error = '';
+      const body = { mode: d.mode };
+      if (d.mode === 'custom') {
+        if (!d.date) { d.error = '請選擇日期'; return; }
+        body.expires_at = d.date;
+      }
       try {
-        fill(await api('/api/quotes/' + props.id + '/share', { method: 'POST', body: JSON.stringify({ enabled: on }) }));
-        toast(on ? '分享連結已啟用' : '分享連結已停用');
+        fill(await api('/api/quotes/' + props.id + '/share', { method: 'POST', body: JSON.stringify(body) }));
+        shareDlg.value = null;
+        toast('分享連結已設定並啟用');
+      } catch (e) { d.error = e.message; }
+    }
+
+    async function stopShare() {
+      if (!confirm('停用後，客戶用這個連結會看不到報價單。確定停用？')) return;
+      try {
+        fill(await api('/api/quotes/' + props.id + '/share', { method: 'POST', body: JSON.stringify({ enabled: false }) }));
+        toast('分享連結已停用');
       } catch (e) { toast(e.message); }
+    }
+
+    // ───── 下載 Excel（admin）：完整資料、含公式；有成本權限者另有成本與毛利欄 ─────
+    function exportExcel() {
+      const q = data.value.quote;
+      const toDate = (s) => (s ? new Date(String(s).replace(' ', 'T') + 'Z').toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }) : '');
+      const wb = buildQuoteWorkbook(XLSX, {
+        quote_no: q.quote_no, status_label: QUOTE_STATUS[q.status], customer_name: q.customer_name, project_name: q.project_name,
+        date: toDate(q.sent_at || q.created_at), valid_until: form.valid_until, invoice: form.invoice_flag, discount: form.discount,
+        terms: form.terms, note: form.note, canCost: canCost.value,
+        items: form.items.map((i) => ({
+          category: i.category, subcategory: i.subcategory, name: i.name, spec: i.spec, qty: Number(i.qty) || 0, unit: i.unit,
+          unit_price: Number(i.unit_price) || 0, cost_price: Number(i.cost_price) || 0, note: i.note,
+        })),
+      });
+      XLSX.writeFile(wb, `${q.quote_no}_報價單.xlsx`);
     }
 
     async function adopt() {
@@ -313,7 +366,8 @@ export default {
       lineAmount, linesOf, sumEq, sumLb, subtotal, discountInvalid, discountPct, subtotalChanged, finalShown, T, margin,
       onFinal, addBlank, remove, move, openPicker, setPickerMode, onPickerSearch, addFromItem, addBundle,
       save, send, deleteDraft, copyNew, adopt, voidQuote,
-      openView, previewDraft, copyLink, toggleShare,
+      openView, previewDraft, copyLink, stopShare, openShareDlg, saveShare, exportExcel,
+      isAdmin, shareDlg, shareExpiryText, SHARE_LABEL, SHARE_CLASS, today, ymd,
     };
   },
   template: `
@@ -335,19 +389,31 @@ export default {
       </div>
       <div v-if="!editable" class="flex flex-wrap gap-2 mt-3">
         <button class="btn" @click="openView">列印 / PDF</button>
+        <button v-if="isAdmin" class="btn" @click="exportExcel">下載 Excel</button>
         <button v-if="data.quote.share_token" class="btn" @click="copyLink">複製分享連結</button>
         <button class="btn" @click="copyNew">複製為新版本</button>
         <button v-if="(data.quote.status === 'sent' || data.quote.status === 'accepted') && !data.quote.is_adopted"
                 class="btn btn-primary" @click="adopt">採用此版本</button>
         <button v-if="data.quote.status === 'sent' || data.quote.status === 'accepted'" class="btn text-red-600" @click="voidQuote">作廢</button>
       </div>
-      <p v-if="!editable && data.quote.share_token" class="text-xs text-gray-500 mt-2">
-        分享連結：{{ data.quote.share_enabled ? '啟用中' : '已停用' }}
-        <button class="text-blue-600 ml-1" @click="toggleShare">{{ data.quote.share_enabled ? '停用' : '重新啟用' }}</button>
-      </p>
+      <div v-if="!editable && data.quote.share_token" class="mt-3 border rounded-lg p-3 text-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-medium">分享連結</span>
+            <span class="ml-2 text-xs px-2 py-0.5 rounded-full" :class="SHARE_CLASS[data.quote.share_state]">{{ SHARE_LABEL[data.quote.share_state] }}</span>
+          </div>
+          <div class="flex gap-4">
+            <button v-if="data.quote.share_state === 'active'" class="text-red-600 py-1" @click="stopShare">停用</button>
+            <button v-if="isAdmin" class="text-blue-600 py-1" @click="openShareDlg">{{ data.quote.share_state === 'active' ? '調整期限' : '重新開啟' }}</button>
+          </div>
+        </div>
+        <div class="text-xs text-gray-500 mt-1">{{ shareExpiryText }}</div>
+        <p v-if="!isAdmin && data.quote.share_state !== 'active'" class="text-xs text-amber-600 mt-1">連結已停用或已過期，需要管理者重新開啟。</p>
+      </div>
       <p v-if="!editable && data.quote.status !== 'void'" class="text-xs text-gray-400 mt-1">已鎖定，不能直接修改；需要調整請「複製為新版本」。</p>
       <div v-if="editable" class="mt-3 flex items-center gap-5">
         <button class="text-sm text-blue-600 py-1" @click="previewDraft">預覽客戶版面</button>
+        <button v-if="isAdmin" class="text-sm text-blue-600 py-1" @click="exportExcel">下載 Excel</button>
         <button class="text-sm text-red-600 py-1" @click="deleteDraft">刪除此草稿</button>
       </div>
     </div>
@@ -437,14 +503,14 @@ export default {
       </div>
 
       <div v-if="editable" class="mt-3">
-        <label class="block">議價後未稅金額（不用折讓就留空）
+        <label class="block">專案價（議價後、未稅；不用折讓就留空）
           <input :value="finalShown" @input="onFinal" type="number" inputmode="numeric" min="0" class="inp mt-1 md:w-60" :placeholder="String(T.sub)"></label>
-        <p v-if="discountInvalid" class="text-red-600 text-xs mt-1">議價後金額不能高於明細小計</p>
+        <p v-if="discountInvalid" class="text-red-600 text-xs mt-1">專案價不能高於明細小計</p>
         <p v-else-if="T.disc > 0" class="text-xs text-gray-500 mt-1">折讓 −{{ fmt(T.disc) }}（約 {{ discountPct }}%）</p>
         <p v-if="subtotalChanged && !discountInvalid" class="text-xs text-amber-600 mt-1">
-          ⚠ 明細小計已變動：折讓金額固定為 {{ fmt(T.disc) }}，議價後金額現在是 {{ fmt(T.net) }}。若要維持原本的議價金額，請重新輸入。
+          ⚠ 明細小計已變動：折讓金額固定為 {{ fmt(T.disc) }}，專案價現在是 {{ fmt(T.net) }}。若要維持原本的專案價，請重新輸入。
         </p>
-        <label class="flex items-center gap-2 mt-3"><input type="checkbox" v-model="form.show_discount_line"> 給客戶的報價單顯示折讓那一行</label>
+        <label class="flex items-center gap-2 mt-3"><input type="checkbox" v-model="form.show_discount_line"> 報價單顯示「優惠折讓」金額（預設不顯示；客戶仍可由明細小計與專案價看出差額）</label>
         <label class="flex items-center gap-2 mt-2"><input type="checkbox" v-model="form.invoice_flag"> 開立發票（加 5% 營業稅）</label>
       </div>
       <div v-else class="mt-1 space-y-1">
@@ -452,7 +518,7 @@ export default {
       </div>
 
       <div class="space-y-1 mt-3 border-t pt-2">
-        <div class="flex justify-between"><span class="text-gray-500">未稅金額</span><span>{{ fmt(T.net) }}</span></div>
+        <div class="flex justify-between"><span class="text-gray-500">專案價（未稅）</span><span>{{ fmt(T.net) }}</span></div>
         <div v-if="(editable ? form.invoice_flag : data.quote.invoice_flag)" class="flex justify-between">
           <span class="text-gray-500">營業稅 5%</span><span>{{ fmt(T.tax) }}</span></div>
         <div v-else class="flex justify-between text-gray-400"><span>不開發票（未加稅）</span><span></span></div>
@@ -462,7 +528,7 @@ export default {
       <div v-if="margin" class="mt-3 border-t pt-2 text-xs text-gray-500 space-y-1">
         <div class="font-medium text-gray-600">內部：成本與毛利（客戶看不到）</div>
         <div class="flex justify-between"><span>成本合計</span><span>{{ fmt(margin.cost) }}</span></div>
-        <div class="flex justify-between"><span>毛利（未稅金額 − 成本）</span><span>{{ fmt(margin.gross) }}</span></div>
+        <div class="flex justify-between"><span>毛利（專案價 − 成本）</span><span>{{ fmt(margin.gross) }}</span></div>
         <div class="flex justify-between"><span>毛利率</span><span>{{ margin.rate === null ? '—' : (margin.rate * 100).toFixed(1) + '%' }}</span></div>
       </div>
     </div>
@@ -476,6 +542,35 @@ export default {
         </div>
         <button class="btn" :disabled="saving" @click="save(false)">儲存</button>
         <button class="btn btn-primary" :disabled="saving" @click="send">送出報價</button>
+      </div>
+    </div>
+
+    <!-- 分享連結期限（admin） -->
+    <div v-if="shareDlg" class="modal-wrap" @click.self="shareDlg = null">
+      <div class="modal-box">
+        <h2 class="text-lg font-bold mb-1">分享連結期限</h2>
+        <p class="text-xs text-gray-500 mb-4">儲存後連結會（重新）啟用。期限當天仍可開啟，隔天起客戶會看到「連結已過期」。已接受與否的報價都適用。</p>
+        <div class="space-y-3 text-sm">
+          <label class="flex items-start gap-2">
+            <input type="radio" value="valid_until" v-model="shareDlg.mode" :disabled="!shareDlg.validUntilOk" class="mt-1">
+            <span>跟隨報價有效期限
+              <span class="text-gray-500">（{{ data.quote.valid_until ? ymd(data.quote.valid_until) : '這份報價沒有有效期限' }}）</span>
+              <span v-if="data.quote.valid_until && !shareDlg.validUntilOk" class="text-amber-600">已過期，無法選用</span></span>
+          </label>
+          <label class="flex items-start gap-2">
+            <input type="radio" value="custom" v-model="shareDlg.mode" class="mt-1">
+            <span>自訂日期（最後有效日）
+              <input type="date" v-model="shareDlg.date" :min="today" :disabled="shareDlg.mode !== 'custom'" class="inp mt-1 md:w-60"></span>
+          </label>
+          <label class="flex items-start gap-2">
+            <input type="radio" value="none" v-model="shareDlg.mode" class="mt-1"><span>不限期</span>
+          </label>
+        </div>
+        <p v-if="shareDlg.error" class="text-sm text-red-600 mt-3">{{ shareDlg.error }}</p>
+        <div class="flex justify-end gap-2 mt-5">
+          <button class="btn" @click="shareDlg = null">取消</button>
+          <button class="btn btn-primary" @click="saveShare">儲存並啟用</button>
+        </div>
       </div>
     </div>
 

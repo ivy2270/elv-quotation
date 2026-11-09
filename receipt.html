@@ -151,14 +151,15 @@ createApp({
       </table>
 
       <!-- 累計 -->
-      <div v-if="r.project_total !== null" class="mt-4 flex justify-end">
+      <!-- 採用報價總額、累計已收、未收餘額：由 admin 決定是否顯示；不顯示時只呈現這一筆收了多少 -->
+      <div v-if="r.show_summary && r.project_total !== null" class="mt-4 flex justify-end">
         <table class="text-[13px] w-full md:w-80">
           <tr><td class="px-2 py-0.5 text-gray-600">採用報價總額</td><td class="px-2 py-0.5 text-right">{{ n(r.project_total) }}</td></tr>
           <tr><td class="px-2 py-0.5 text-gray-600">累計已收（含本次）</td><td class="px-2 py-0.5 text-right">{{ n(r.paid_after) }}</td></tr>
           <tr class="border-t font-medium"><td class="px-2 py-1">未收餘額</td><td class="px-2 py-1 text-right">{{ n(Math.max(r.outstanding_after, 0)) }}</td></tr>
         </table>
       </div>
-      <p v-else class="mt-4 text-xs text-gray-500 text-right">累計已收（含本次）：{{ n(r.paid_after) }}</p>
+      <p v-else-if="r.show_summary" class="mt-4 text-xs text-gray-500 text-right">累計已收（含本次）：{{ n(r.paid_after) }}</p>
 
       <div class="grid grid-cols-2 gap-6 mt-10">
         <div>
