@@ -7,11 +7,12 @@ import QuotePage from './pages/quote-page.js';
 import SettingsPage from './pages/settings-page.js';
 import BundlesPage from './pages/bundles-page.js';
 import StatsPage from './pages/stats-page.js';
+import ItemFormPage from './pages/item-form-page.js';
 
 const { createApp, ref, computed, onMounted, nextTick, watch } = Vue;
 
 const PAGES = {
-  projects: 'ProjectsPage', customers: 'CustomersPage', items: 'ItemsPage', quotes: 'QuotePage', settings: 'SettingsPage', bundles: 'BundlesPage', stats: 'StatsPage',
+  projects: 'ProjectsPage', customers: 'CustomersPage', items: 'ItemsPage', quotes: 'QuotePage', settings: 'SettingsPage', bundles: 'BundlesPage', stats: 'StatsPage', item: 'ItemFormPage',
 };
 const NAV = [
   { key: 'projects', label: '案件', icon: '📁' },
@@ -21,14 +22,19 @@ const NAV = [
 ];
 
 createApp({
-  components: { ItemsPage, CustomersPage, ProjectsPage, QuotePage, SettingsPage, BundlesPage, StatsPage },
+  components: { ItemsPage, CustomersPage, ProjectsPage, QuotePage, SettingsPage, BundlesPage, StatsPage, ItemFormPage },
   setup() {
     const loginError = ref('');
 
     // 路由：#/頁面 或 #/頁面/編號
     const parse = () => {
-      const [, page = 'projects', id] = location.hash.split('/');
-      return { page: PAGES[page] ? page : 'projects', id: id ? Number(id) : null };
+      // #/頁面、#/頁面/編號；品項表單另有 #/item/new（新增）與 #/item/new/12（複製 12 號品項）
+      const [, page = 'projects', a, b] = location.hash.split('/');
+      return {
+        page: PAGES[page] ? page : 'projects',
+        id: a === 'new' ? 'new' : a ? Number(a) : null,
+        from: b ? Number(b) : null,
+      };
     };
     const route = ref(parse());
     window.addEventListener('hashchange', () => {
@@ -38,7 +44,7 @@ createApp({
     const current = computed(() => PAGES[route.value.page]);
     const navItems = computed(() =>
       store.user && store.user.role === 'admin' ? [...NAV, { key: 'settings', label: '設定', icon: '⚙️' }] : NAV);
-    const activeNav = computed(() => ({ quotes: 'projects', bundles: 'items' }[route.value.page] || route.value.page));
+    const activeNav = computed(() => ({ quotes: 'projects', bundles: 'items', item: 'items' }[route.value.page] || route.value.page));
 
     // Google 登入
     async function onGoogle(resp) {
@@ -119,7 +125,7 @@ createApp({
     </header>
 
     <main class="max-w-7xl mx-auto px-3 md:px-4 py-4">
-      <component :is="current" :id="route.id" :key="route.page + ':' + (route.id || '')"></component>
+      <component :is="current" :id="route.id" :from="route.from" :key="route.page + ':' + (route.id || '') + ':' + (route.from || '')"></component>
     </main>
 
     <nav class="md:hidden fixed bottom-0 inset-x-0 bg-white border-t grid z-10"

@@ -23,11 +23,6 @@ export default {
     const q = ref('');
     const category = ref('');
     const showInactive = ref(false);
-    const meta = reactive({ subcategories: [], brands: [], units: [] });
-
-    const edit = ref(null);
-    const editError = ref('');
-    const saving = ref(false);
     const imp = ref(null);
 
     const catLabel = (c) => (c === 'equipment' ? '設備' : '安裝工資');
@@ -48,36 +43,6 @@ export default {
         total.value = data.total;
       } catch (e) { toast(e.message); }
       loading.value = false;
-    }
-
-    async function loadMeta() {
-      try { Object.assign(meta, await api('/api/items/meta')); } catch { /* 非必要 */ }
-    }
-
-    function openEdit(it) {
-      editError.value = '';
-      edit.value = it
-        ? { ...it }
-        : { category: 'equipment', subcategory: '', brand: '', model: '', name: '', spec: '', unit: '', unit_price: 0, cost_price: 0 };
-    }
-
-    async function saveEdit() {
-      editError.value = '';
-      saving.value = true;
-      try {
-        const e = edit.value;
-        const payload = {
-          category: e.category, subcategory: e.subcategory, brand: e.brand, model: e.model,
-          name: e.name, spec: e.spec, unit: e.unit || '式', unit_price: e.unit_price === '' ? 0 : e.unit_price,
-        };
-        if (store.user.can_see_cost) payload.cost_price = e.cost_price === '' ? 0 : e.cost_price;
-        if (e.id) await api('/api/items/' + e.id, { method: 'PATCH', body: JSON.stringify(payload) });
-        else await api('/api/items', { method: 'POST', body: JSON.stringify(payload) });
-        edit.value = null;
-        toast('已儲存');
-        await Promise.all([load(), loadMeta()]);
-      } catch (err) { editError.value = err.message; }
-      saving.value = false;
     }
 
     async function toggleActive(it) {
@@ -122,7 +87,7 @@ export default {
         const res = await api('/api/items/import', { method: 'POST', body: JSON.stringify({ rows: imp.value.rows, dry_run: false }) });
         toast(`匯入完成：新增 ${res.summary.created}、更新 ${res.summary.updated}`);
         imp.value = null;
-        await Promise.all([load(), loadMeta()]);
+        await load();
       } catch (e) { imp.value.error = e.message; imp.value.busy = false; }
     }
 
@@ -167,12 +132,12 @@ export default {
       XLSX.writeFile(wb, '品項匯入範本.xlsx');
     }
 
-    onMounted(() => { load(); loadMeta(); });
+    onMounted(load);
 
     return {
-      user, isAdmin, items, total, limit, offset, loading, q, category, showInactive, meta,
-      edit, editError, saving, imp, fmt, catLabel,
-      onSearch, reload, page, openEdit, saveEdit, toggleActive,
+      user, isAdmin, items, total, limit, offset, loading, q, category, showInactive,
+      imp, fmt, catLabel,
+      onSearch, reload, page, toggleActive,
       openImport, onFile, commitImport, exportXlsx, downloadTemplate,
     };
   },
@@ -195,7 +160,7 @@ export default {
         <input type="checkbox" v-model="showInactive" @change="reload"> 顯示已停用
       </label>
       <div class="md:ml-auto flex flex-wrap gap-2">
-        <button v-if="isAdmin" class="btn btn-primary" @click="openEdit(null)">＋ 新增品項</button>
+        <a v-if="isAdmin" href="#/item/new" class="btn btn-primary">＋ 新增品項</a>
         <button v-if="isAdmin" class="btn" @click="openImport">匯入</button>
         <button class="btn" @click="exportXlsx">匯出</button>
         <button v-if="isAdmin" class="btn" @click="downloadTemplate">匯入範本</button>
@@ -229,7 +194,8 @@ export default {
             <td class="px-3 py-2 whitespace-nowrap">{{ it.active ? '啟用' : '已停用' }}</td>
             <td class="px-3 py-2 whitespace-nowrap text-right">
               <template v-if="isAdmin">
-                <button class="text-blue-600 hover:underline mr-3" @click="openEdit(it)">編輯</button>
+                <a :href="'#/item/' + it.id" class="text-blue-600 hover:underline mr-3">編輯</a>
+                <a :href="'#/item/new/' + it.id" class="text-blue-600 hover:underline mr-3">複製</a>
                 <button class="text-gray-600 hover:underline" @click="toggleActive(it)">{{ it.active ? '停用' : '啟用' }}</button>
               </template>
             </td>
@@ -258,7 +224,8 @@ export default {
         </div>
         <div v-if="it.spec" class="text-xs text-gray-500 mt-1 whitespace-pre-line line-clamp-3">{{ it.spec }}</div>
         <div v-if="isAdmin" class="flex gap-5 mt-2 text-sm">
-          <button class="text-blue-600 py-1" @click="openEdit(it)">編輯</button>
+          <a :href="'#/item/' + it.id" class="text-blue-600 py-1">編輯</a>
+          <a :href="'#/item/new/' + it.id" class="text-blue-600 py-1">複製</a>
           <button class="text-gray-600 py-1" @click="toggleActive(it)">{{ it.active ? '停用' : '啟用' }}</button>
           <span v-if="!it.active" class="text-xs text-gray-400 py-1">已停用</span>
         </div>
@@ -275,55 +242,8 @@ export default {
       </div>
     </div>
 
-    <!-- 新增 / 編輯 -->
-    <div v-if="edit" class="modal-wrap" @click.self="edit = null">
-      <div class="modal-box">
-        <h2 class="text-lg font-bold mb-4">{{ edit.id ? '編輯品項' : '新增品項' }}</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-          <label>分類
-            <select v-model="edit.category" class="inp mt-1">
-              <option value="equipment">設備</option>
-              <option value="labor">安裝工資</option>
-            </select>
-          </label>
-          <label>類別（例：DVR、Camera、網路設備）
-            <input v-model="edit.subcategory" list="dl-sub" class="inp mt-1">
-          </label>
-          <label>品牌
-            <input v-model="edit.brand" list="dl-brand" class="inp mt-1">
-          </label>
-          <label>型號
-            <input v-model="edit.model" class="inp mt-1">
-          </label>
-          <label class="sm:col-span-2">名稱 *
-            <input v-model="edit.name" class="inp mt-1">
-          </label>
-          <label class="sm:col-span-2">規格說明（可多行）
-            <textarea v-model="edit.spec" rows="4" class="inp mt-1"></textarea>
-          </label>
-          <label>單位
-            <input v-model="edit.unit" list="dl-unit" class="inp mt-1">
-          </label>
-          <label>售價
-            <input v-model="edit.unit_price" type="number" inputmode="numeric" min="0" class="inp mt-1">
-          </label>
-          <label v-if="user.can_see_cost">成本
-            <input v-model="edit.cost_price" type="number" inputmode="numeric" min="0" class="inp mt-1">
-          </label>
-        </div>
-        <datalist id="dl-sub"><option v-for="v in meta.subcategories" :value="v"></option></datalist>
-        <datalist id="dl-brand"><option v-for="v in meta.brands" :value="v"></option></datalist>
-        <datalist id="dl-unit"><option v-for="v in meta.units" :value="v"></option></datalist>
-        <p v-if="editError" class="text-sm text-red-600 mt-3">{{ editError }}</p>
-        <div class="flex justify-end gap-2 mt-5">
-          <button class="btn" @click="edit = null">取消</button>
-          <button class="btn btn-primary" :disabled="saving" @click="saveEdit">儲存</button>
-        </div>
-      </div>
-    </div>
-
     <!-- 匯入 -->
-    <div v-if="imp" class="modal-wrap" @click.self="imp = null">
+    <div v-if="imp" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-1">匯入品項</h2>
         <p class="text-xs text-gray-500 mb-4">

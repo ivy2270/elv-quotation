@@ -154,7 +154,7 @@ export default {
     </div>
 
     <!-- 新增 / 編輯客戶 -->
-    <div v-if="edit" class="modal-wrap" @click.self="edit = null">
+    <div v-if="edit" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-4">{{ edit.id ? '編輯客戶' : '新增客戶' }}</h2>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
@@ -174,7 +174,7 @@ export default {
     </div>
 
     <!-- 新增案件（客戶詳情內） -->
-    <div v-if="np" class="modal-wrap" @click.self="np = null">
+    <div v-if="np" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-4">新增案件 — {{ cust && cust.name }}</h2>
         <div class="grid gap-3 text-sm">

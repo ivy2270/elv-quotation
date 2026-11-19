@@ -185,7 +185,7 @@ export default {
     </div>
 
     <!-- 新增 / 編輯套組 -->
-    <div v-if="edit" class="modal-wrap" @click.self="edit = null">
+    <div v-if="edit" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-4">{{ edit.id ? '編輯套組' : '新增套組' }}</h2>
         <div class="grid gap-3 text-sm">

@@ -3,7 +3,9 @@ import { buildSql, buildJson, twStamp } from '../backup-util.js';
 
 const { ref, reactive, computed, onMounted } = Vue;
 
-const FIELDS = ['name', 'tax_id', 'owner', 'contact', 'phone', 'email', 'address', 'bank_name', 'bank_branch', 'bank_account', 'bank_holder'];
+const FIELDS = ['name', 'tax_id', 'owner', 'contact', 'phone', 'email', 'line_id', 'wechat_id', 'address'];
+const ACCOUNT_FIELDS = ['label', 'bank_name', 'bank_branch', 'bank_account', 'bank_holder'];
+const emptyAccount = () => Object.fromEntries(ACCOUNT_FIELDS.map((f) => [f, '']));
 
 export default {
   name: 'SettingsPage',
@@ -11,6 +13,7 @@ export default {
     const isAdmin = computed(() => store.user && store.user.role === 'admin');
     const form = reactive({
       company: Object.fromEntries(FIELDS.map((f) => [f, ''])),
+      accounts: [emptyAccount(), emptyAccount()],
       stamp: '',
       stampChanged: false,
       default_terms: '',
@@ -23,6 +26,8 @@ export default {
       try {
         const s = await api('/api/settings');
         for (const f of FIELDS) form.company[f] = (s.company && s.company[f]) || '';
+        // 後端一律回傳兩個收款帳戶（舊的單一帳戶資料會自動變成帳戶一）
+        form.accounts = [0, 1].map((i) => ({ ...emptyAccount(), ...((s.company && s.company.accounts && s.company.accounts[i]) || {}) }));
         form.stamp = (s.company && s.company.stamp) || '';
         form.stampChanged = false;
         form.default_terms = s.default_terms || '';
@@ -57,7 +62,7 @@ export default {
       error.value = '';
       saving.value = true;
       try {
-        const company = { ...form.company };
+        const company = { ...form.company, accounts: form.accounts };
         if (form.stampChanged) company.stamp = form.stamp; // 沒更換印章就不傳，沿用原本的
         await api('/api/settings', {
           method: 'PUT',
@@ -153,18 +158,22 @@ export default {
           <label>負責人<input v-model="form.company.owner" class="inp mt-1"></label>
           <label>聯絡人<input v-model="form.company.contact" class="inp mt-1"></label>
           <label>電話<input v-model="form.company.phone" type="tel" class="inp mt-1"></label>
-          <label class="sm:col-span-2">Email<input v-model="form.company.email" type="email" class="inp mt-1"></label>
+          <label>Email<input v-model="form.company.email" type="email" class="inp mt-1"></label>
+          <label>LINE ID<input v-model="form.company.line_id" class="inp mt-1" placeholder="例：@abc123"></label>
+          <label>WeChat ID<input v-model="form.company.wechat_id" class="inp mt-1"></label>
           <label class="sm:col-span-2">地址<input v-model="form.company.address" class="inp mt-1"></label>
         </div>
       </div>
 
-      <div class="card">
-        <h3 class="font-bold mb-3">匯款資訊</h3>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-          <label>銀行<input v-model="form.company.bank_name" class="inp mt-1"></label>
-          <label>分行<input v-model="form.company.bank_branch" class="inp mt-1"></label>
-          <label>帳號<input v-model="form.company.bank_account" inputmode="numeric" class="inp mt-1"></label>
-          <label>戶名<input v-model="form.company.bank_holder" class="inp mt-1"></label>
+      <div v-for="(acc, i) in form.accounts" :key="i" class="card">
+        <h3 class="font-bold mb-1">收款帳戶{{ i === 0 ? '一' : '二' }}</h3>
+        <p v-if="i === 0" class="text-xs text-gray-500 mb-3">報價單與請款單預設兩個帳戶都顯示；admin 可在每一份報價單、請款單上選擇只顯示帳戶一或帳戶二。沒有填的帳戶不會顯示。</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm" :class="{ 'mt-3': i !== 0 }">
+          <label class="sm:col-span-2">帳戶名稱（選填，例：公司帳戶）<input v-model="acc.label" class="inp mt-1"></label>
+          <label>銀行<input v-model="acc.bank_name" class="inp mt-1"></label>
+          <label>分行<input v-model="acc.bank_branch" class="inp mt-1"></label>
+          <label>帳號<input v-model="acc.bank_account" inputmode="numeric" class="inp mt-1"></label>
+          <label>戶名<input v-model="acc.bank_holder" class="inp mt-1"></label>
         </div>
       </div>
 

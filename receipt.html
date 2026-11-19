@@ -107,6 +107,9 @@ createApp({
           <div v-if="company.tax_id" class="text-gray-600">統一編號：{{ company.tax_id }}</div>
           <div v-if="company.address" class="text-gray-600">{{ company.address }}</div>
           <div v-if="company.phone" class="text-gray-600">電話：{{ company.phone }}</div>
+          <div v-if="company.email" class="text-gray-600">Email：{{ company.email }}</div>
+          <div v-if="company.line_id" class="text-gray-600">LINE：{{ company.line_id }}</div>
+          <div v-if="company.wechat_id" class="text-gray-600">WeChat：{{ company.wechat_id }}</div>
         </div>
         <div class="text-right">
           <div class="text-3xl font-bold tracking-[0.5em]">收　據</div>

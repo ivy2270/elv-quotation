@@ -121,8 +121,19 @@ export default {
         issued_at: todayTW(),
         due_date: '',
         note: '',
+        bank_display: 'both', // 匯款帳戶顯示（只有 admin 看得到這個選項）
       };
+      if (isAdmin.value && !bankAccounts.value.length) loadBankAccounts();
     }
+
+    const bankAccounts = ref([]);
+    async function loadBankAccounts() {
+      try { bankAccounts.value = (await api('/api/settings')).company.accounts || []; } catch { /* 非必要 */ }
+    }
+    const acctText = (i) => {
+      const a = bankAccounts.value[i] || {};
+      return `帳戶${i === 0 ? '一' : '二'}${a.label ? '（' + a.label + '）' : ''}${a.bank_name ? ' ' + a.bank_name : ''}`;
+    };
 
     async function saveReq() {
       reqError.value = '';
@@ -142,7 +153,7 @@ export default {
       try {
         const res = await api('/api/projects/' + props.id + '/requests', {
           method: 'POST',
-          body: JSON.stringify({ type: d.type, amount: amt, issued_at: d.issued_at, due_date: d.due_date, note: d.note, confirm_overpay: confirmOver }),
+          body: JSON.stringify({ type: d.type, amount: amt, issued_at: d.issued_at, due_date: d.due_date, note: d.note, bank_display: d.bank_display, confirm_overpay: confirmOver }),
         });
         reqDlg.value = null;
         toast('已開立請款單 ' + res.request_no);
@@ -337,7 +348,7 @@ export default {
       fmt, dateStr, STATUS, STATUS_CLASS, QUOTE_STATUS, QUOTE_STATUS_CLASS, PAY_TYPE, PAY_METHOD,
       onSearch, reload, page, changeStatus, openEdit, saveEdit, openNew, onCustSearch, createProject, newQuote,
       isAdmin, pay, payError, paying, showSettle, openPay, savePay, voidPay, toggleSummary, openReceipt, markSettled, backupWarn,
-      todayStr, REQ_SHARE_LABEL, REQ_SHARE_CLASS, reqDlg, reqError, reqSaving, reqShareDlg, canRequest,
+      acctText, todayStr, REQ_SHARE_LABEL, REQ_SHARE_CLASS, reqDlg, reqError, reqSaving, reqShareDlg, canRequest,
       openReq, saveReq, voidReq, openBill, copyBillLink, stopBillShare, openBillShare, saveBillShare,
     };
   },
@@ -510,7 +521,7 @@ export default {
     </div>
 
     <!-- 新增請款單 -->
-    <div v-if="reqDlg" class="modal-wrap" @click.self="reqDlg = null">
+    <div v-if="reqDlg" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-1">新增請款單</h2>
         <p class="text-xs text-gray-500 mb-4">以目前採用的報價版本為基準。開立後不能修改，只能作廢重開。</p>
@@ -532,6 +543,14 @@ export default {
           <label class="sm:col-span-2">備註（會印在請款單上）
             <input v-model="reqDlg.note" class="inp mt-1">
           </label>
+          <label v-if="isAdmin" class="sm:col-span-2">匯款帳戶顯示
+            <select v-model="reqDlg.bank_display" class="inp mt-1">
+              <option value="both">兩個帳戶都顯示</option>
+              <option value="1">只顯示{{ acctText(0) }}</option>
+              <option value="2">只顯示{{ acctText(1) }}</option>
+            </select>
+            <span class="block text-xs text-gray-500 mt-1">開立後不能修改；要改請作廢重開。</span>
+          </label>
         </div>
         <p class="text-xs text-gray-500 mt-3">
           採用版本總額 {{ fmt(detail.summary.adopted_total) }}，已收 {{ fmt(detail.summary.paid_total) }}，未收 {{ fmt(Math.max(detail.summary.outstanding, 0)) }}。
@@ -547,7 +566,7 @@ export default {
     </div>
 
     <!-- 請款單分享連結期限（admin） -->
-    <div v-if="reqShareDlg" class="modal-wrap" @click.self="reqShareDlg = null">
+    <div v-if="reqShareDlg" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-1">請款單分享連結期限</h2>
         <p class="text-xs text-gray-500 mb-4">{{ reqShareDlg.rq.request_no }}。儲存後連結會（重新）啟用，連結網址不變。期限當天仍可開啟，隔天起客戶會看到「連結已過期」。</p>
@@ -570,7 +589,7 @@ export default {
     </div>
 
     <!-- 新增收款 -->
-    <div v-if="pay" class="modal-wrap" @click.self="pay = null">
+    <div v-if="pay" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-1">新增收款</h2>
         <p class="text-xs text-gray-500 mb-4">儲存後會同時開立收據，收據開立後不能修改，只能作廢重開。</p>
@@ -613,7 +632,7 @@ export default {
     </div>
 
     <!-- 編輯案件 -->
-    <div v-if="edit" class="modal-wrap" @click.self="edit = null">
+    <div v-if="edit" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-4">編輯案件</h2>
         <div class="grid gap-3 text-sm">
@@ -630,7 +649,7 @@ export default {
     </div>
 
     <!-- 新增案件 -->
-    <div v-if="np" class="modal-wrap" @click.self="np = null">
+    <div v-if="np" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-4">新增案件</h2>
         <div class="grid gap-3 text-sm">

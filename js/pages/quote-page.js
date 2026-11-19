@@ -25,6 +25,7 @@ export default {
       terms: '',
       note: '',
       show_discount_line: false, // 預設不顯示「優惠折讓」金額
+      bank_display: 'both',      // 匯款帳戶顯示：both 兩個 / 1 帳戶一 / 2 帳戶二（只有 admin 能改）
       discount: 0,        // 折讓金額（差額），資料庫存的是這個
       finalInput: '',     // 使用者輸入的「專案價」原始字串
       typedSubtotal: 0,   // 輸入議價金額當下的明細小計，用來偵測之後小計是否變動
@@ -49,6 +50,7 @@ export default {
       form.terms = q.terms_snapshot || '';
       form.note = q.note || '';
       form.show_discount_line = !!q.show_discount_line;
+      form.bank_display = q.bank_display || 'both';
       form.discount = q.discount_amount;
       form.typedSubtotal = q.subtotal;
       form.finalInput = q.discount_amount > 0 ? String(q.net_amount) : '';
@@ -66,7 +68,18 @@ export default {
     function warnLeave(e) {
       if (dirty.value && editable.value) { e.preventDefault(); e.returnValue = ''; }
     }
-    onMounted(() => { window.addEventListener('beforeunload', warnLeave); load(); });
+    // 收款帳戶的名稱（只有 admin 需要，用在「匯款帳戶顯示」的選項文字）
+    const accounts = ref([]);
+    async function loadAccounts() {
+      if (!store.user || store.user.role !== 'admin') return;
+      try { accounts.value = (await api('/api/settings')).company.accounts || []; } catch { /* 非必要 */ }
+    }
+    const acctText = (i) => {
+      const a = accounts.value[i] || {};
+      return `帳戶${i === 0 ? '一' : '二'}${a.label ? '（' + a.label + '）' : ''}${a.bank_name ? ' ' + a.bank_name : ''}`;
+    };
+
+    onMounted(() => { window.addEventListener('beforeunload', warnLeave); load(); loadAccounts(); });
     onBeforeUnmount(() => window.removeEventListener('beforeunload', warnLeave));
 
     // ───── 計算（與後端同一套公式） ─────
@@ -138,6 +151,22 @@ export default {
       [form.items[a], form.items[b]] = [form.items[b], form.items[a]];
     }
 
+    // ───── 把「自訂」的明細存入品項庫（admin；自訂明細預設不會進品項庫）─────
+    async function saveToLibrary(it) {
+      if (!it.name.trim()) { toast('請先填寫品名'); return; }
+      if (!confirm(`把「${it.name}」存入品項庫？之後報價就可以直接搜尋使用。`)) return;
+      try {
+        const body = {
+          category: it.category, subcategory: it.subcategory, name: it.name, spec: it.spec,
+          unit: it.unit || '式', unit_price: Number(it.unit_price) || 0,
+        };
+        if (canCost.value) body.cost_price = Number(it.cost_price) || 0;
+        const r = await api('/api/items', { method: 'POST', body: JSON.stringify(body) });
+        it.item_id = r.item.id; // 這一行從此連結到品項庫的品項；記得儲存報價單
+        toast('已存入品項庫（記得儲存報價單）');
+      } catch (e) { toast(e.message); }
+    }
+
     // ───── 品項搜尋帶入 ─────
     function openPicker(category) {
       picker.value = { category, mode: 'items', q: '', results: [], mult: {}, loading: false, added: 0 };
@@ -200,6 +229,7 @@ export default {
         terms: form.terms,
         note: form.note,
         show_discount_line: form.show_discount_line,
+        bank_display: form.bank_display, // 後端只接受 admin 的設定，其他人送來的會被忽略
         discount_amount: form.discount,
         items: form.items.map((it) => ({
           id: it.id, item_id: it.item_id, category: it.category, subcategory: it.subcategory,
@@ -366,7 +396,7 @@ export default {
       lineAmount, linesOf, sumEq, sumLb, subtotal, discountInvalid, discountPct, subtotalChanged, finalShown, T, margin,
       onFinal, addBlank, remove, move, openPicker, setPickerMode, onPickerSearch, addFromItem, addBundle,
       save, send, deleteDraft, copyNew, adopt, voidQuote,
-      openView, previewDraft, copyLink, stopShare, openShareDlg, saveShare, exportExcel,
+      openView, previewDraft, copyLink, stopShare, openShareDlg, saveShare, exportExcel, saveToLibrary, acctText,
       isAdmin, shareDlg, shareExpiryText, SHARE_LABEL, SHARE_CLASS, today, ymd,
     };
   },
@@ -452,6 +482,7 @@ export default {
               </div>
             </div>
             <button class="text-xs text-blue-600 mt-2" @click="it.open = !it.open">{{ it.open ? '收合' : '類別 / 規格 / 備註' }}</button>
+            <button v-if="isAdmin && !it.item_id" class="text-xs text-blue-600 mt-2 ml-4" @click="saveToLibrary(it)">存入品項庫</button>
             <div v-if="it.open" class="mt-2 space-y-2">
               <input v-model="it.subcategory" class="inp" placeholder="類別（例：DVR、Camera）">
               <textarea v-model="it.spec" rows="3" class="inp" placeholder="規格說明（可多行）"></textarea>
@@ -491,6 +522,12 @@ export default {
         <textarea v-model="form.terms" rows="4" :disabled="!editable" class="inp mt-1" placeholder="例：付款方式、保固、施工時程…"></textarea></label>
       <label class="block">內部備註（客戶看不到）
         <input v-model="form.note" :disabled="!editable" class="inp mt-1"></label>
+      <label v-if="isAdmin" class="block">匯款帳戶顯示（只有管理者能設定；送出後不能再改，要改請複製為新版本）
+        <select v-model="form.bank_display" :disabled="!editable" class="inp mt-1 md:w-96">
+          <option value="both">兩個帳戶都顯示</option>
+          <option value="1">只顯示{{ acctText(0) }}</option>
+          <option value="2">只顯示{{ acctText(1) }}</option>
+        </select></label>
     </div>
 
     <!-- 金額 -->
@@ -546,7 +583,7 @@ export default {
     </div>
 
     <!-- 分享連結期限（admin） -->
-    <div v-if="shareDlg" class="modal-wrap" @click.self="shareDlg = null">
+    <div v-if="shareDlg" class="modal-wrap">
       <div class="modal-box">
         <h2 class="text-lg font-bold mb-1">分享連結期限</h2>
         <p class="text-xs text-gray-500 mb-4">儲存後連結會（重新）啟用。期限當天仍可開啟，隔天起客戶會看到「連結已過期」。已接受與否的報價都適用。</p>
