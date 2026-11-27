@@ -23,6 +23,9 @@ export default {
     const q = ref('');
     const category = ref('');
     const showInactive = ref(false);
+    const subcategory = ref('');   // 類別篩選；'' 全部、'__none__' 未分類
+    const cats = ref([]);
+    const uncat = ref(0);
     const imp = ref(null);
 
     const catLabel = (c) => (c === 'equipment' ? '設備' : '安裝工資');
@@ -30,6 +33,19 @@ export default {
     let timer = null;
     function onSearch() { clearTimeout(timer); timer = setTimeout(reload, 300); }
     function reload() { offset.value = 0; load(); }
+
+    // 類別下拉的選項（依名稱排序，附品項數量）；分類或「顯示已停用」改變時重新載入
+    async function loadCats() {
+      try {
+        const p = new URLSearchParams({ active: showInactive.value ? 'all' : '1' });
+        if (category.value) p.set('category', category.value);
+        const r = await api('/api/items/categories?' + p);
+        cats.value = r.categories;
+        uncat.value = r.uncategorized;
+        if (subcategory.value && subcategory.value !== '__none__' && !r.categories.some((c) => c.name === subcategory.value)) subcategory.value = '';
+      } catch { /* 下拉不重要，失敗就只剩搜尋 */ }
+    }
+    async function onFilterChange() { await loadCats(); reload(); }
     function page(dir) { offset.value = Math.max(0, offset.value + dir * limit); load(); }
 
     async function load() {
@@ -38,6 +54,7 @@ export default {
         const p = new URLSearchParams({ limit, offset: offset.value, active: showInactive.value ? 'all' : '1' });
         if (q.value.trim()) p.set('q', q.value.trim());
         if (category.value) p.set('category', category.value);
+        if (subcategory.value) p.set('subcategory', subcategory.value);
         const data = await api('/api/items?' + p);
         items.value = data.items;
         total.value = data.total;
@@ -132,12 +149,12 @@ export default {
       XLSX.writeFile(wb, '品項匯入範本.xlsx');
     }
 
-    onMounted(load);
+    onMounted(() => { load(); loadCats(); });
 
     return {
-      user, isAdmin, items, total, limit, offset, loading, q, category, showInactive,
+      user, isAdmin, items, total, limit, offset, loading, q, category, showInactive, subcategory, cats, uncat,
       imp, fmt, catLabel,
-      onSearch, reload, page, toggleActive,
+      onSearch, reload, onFilterChange, page, toggleActive,
       openImport, onFile, commitImport, exportXlsx, downloadTemplate,
     };
   },
@@ -151,13 +168,18 @@ export default {
 
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <input v-model="q" @input="onSearch" placeholder="搜尋名稱、品牌、型號、類別、規格" class="inp md:w-96">
-      <select v-model="category" @change="reload" class="inp w-auto">
+      <select v-model="category" @change="onFilterChange" class="inp w-auto">
         <option value="">全部分類</option>
         <option value="equipment">設備</option>
         <option value="labor">安裝工資</option>
       </select>
+      <select v-model="subcategory" @change="reload" class="inp w-auto">
+        <option value="">全部類別</option>
+        <option v-for="c in cats" :key="c.name" :value="c.name">{{ c.name }}（{{ c.count }}）</option>
+        <option v-if="uncat" value="__none__">（未分類）（{{ uncat }}）</option>
+      </select>
       <label class="text-sm flex items-center gap-1">
-        <input type="checkbox" v-model="showInactive" @change="reload"> 顯示已停用
+        <input type="checkbox" v-model="showInactive" @change="onFilterChange"> 顯示已停用
       </label>
       <div class="md:ml-auto flex flex-wrap gap-2">
         <a v-if="isAdmin" href="#/item/new" class="btn btn-primary">＋ 新增品項</a>

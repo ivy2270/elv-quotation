@@ -540,8 +540,8 @@ export default {
           <label>付款期限（可不填）
             <input v-model="reqDlg.due_date" type="date" :min="reqDlg.issued_at" class="inp mt-1">
           </label>
-          <label class="sm:col-span-2">備註（會印在請款單上）
-            <input v-model="reqDlg.note" class="inp mt-1">
+          <label class="sm:col-span-2">備註（會印在請款單上，可多行）
+            <textarea v-model="reqDlg.note" rows="3" class="inp mt-1"></textarea>
           </label>
           <label v-if="isAdmin" class="sm:col-span-2">匯款帳戶顯示
             <select v-model="reqDlg.bank_display" class="inp mt-1">

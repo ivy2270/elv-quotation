@@ -1,5 +1,6 @@
 import { store, api, toast, fmt, QUOTE_STATUS, QUOTE_STATUS_CLASS } from '../store.js';
 import { buildQuoteWorkbook } from '../excel-util.js';
+import { moveLine, stepLine } from '../line-util.js';
 
 const { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
 
@@ -55,7 +56,7 @@ export default {
       form.typedSubtotal = q.subtotal;
       form.finalInput = q.discount_amount > 0 ? String(q.net_amount) : '';
       form.items = d.items.map(toLine);
-      nextTick(() => (dirty.value = false));
+      nextTick(() => { dirty.value = false; initSortables(); });
     }
 
     async function load() {
@@ -79,8 +80,8 @@ export default {
       return `帳戶${i === 0 ? '一' : '二'}${a.label ? '（' + a.label + '）' : ''}${a.bank_name ? ' ' + a.bank_name : ''}`;
     };
 
-    onMounted(() => { window.addEventListener('beforeunload', warnLeave); load(); loadAccounts(); });
-    onBeforeUnmount(() => window.removeEventListener('beforeunload', warnLeave));
+    onMounted(() => { window.addEventListener('beforeunload', warnLeave); load(); loadAccounts(); loadMeta(); });
+    onBeforeUnmount(() => { window.removeEventListener('beforeunload', warnLeave); destroySortables(); });
 
     // ───── 計算（與後端同一套公式） ─────
     const lineAmount = (it) => Math.round((Number(it.qty) || 0) * (Number(it.unit_price) || 0));
@@ -133,6 +134,50 @@ export default {
       return { cost: costTotal.value, gross, rate: net.value > 0 ? gross / net.value : null };
     });
 
+    // ───── 拖曳排序（SortableJS）─────
+    // 設備、工資兩區各是一個清單，可以在區內換順序，也可以拖到另一區（自動改分類）。
+    // SortableJS 會直接搬動畫面上的元素，所以放下後先把元素搬回原位，再改資料，讓 Vue 依資料重新排版，避免兩邊打架。
+    const lists = {};
+    const sortables = [];
+    const setList = (cat, el) => { if (el) lists[cat] = el; };
+    const rowsOf = (el) => Array.from(el.children).filter((c) => c.classList.contains('line-row'));
+
+    function destroySortables() { while (sortables.length) sortables.pop().destroy(); }
+
+    function initSortables() {
+      destroySortables();
+      if (!editable.value || !window.Sortable) return;
+      for (const el of Object.values(lists)) {
+        if (!el || !el.isConnected) continue;
+        sortables.push(new window.Sortable(el, {
+          group: 'lines', handle: '.drag-handle', draggable: '.line-row', animation: 120,
+          ghostClass: 'opacity-40', delay: 100, delayOnTouchOnly: true, touchStartThreshold: 4,
+          onEnd(evt) {
+            const { from, to, item, oldIndex, newIndex } = evt;
+            if (oldIndex === undefined || newIndex === undefined) return;
+            to.removeChild(item);
+            from.insertBefore(item, rowsOf(from)[oldIndex] || null);
+            if (from === to && oldIndex === newIndex) return;
+            moveLine(form.items, from.dataset.cat, oldIndex, to.dataset.cat, newIndex);
+          },
+        }));
+      }
+    }
+
+    // 顯示密度：精簡（一列一項，只看價格數量）／詳細（每列下面多顯示規格與備註）
+    const viewMode = ref('compact');
+
+    // 電腦版每一列的欄寬：拖曳把手｜類別｜品名｜數量｜單位｜單價｜金額｜（成本）｜操作
+    const GRID = 'md:grid-cols-[1.75rem_7rem_minmax(0,1fr)_4.5rem_3.5rem_6.5rem_6.5rem_5.5rem]';
+    const GRID_COST = 'md:grid-cols-[1.75rem_7rem_minmax(0,1fr)_4.5rem_3.5rem_6.5rem_6.5rem_6rem_5.5rem]';
+    const rowGrid = computed(() => (canCost.value ? GRID_COST : GRID));
+
+    // 類別輸入框的建議清單（品項庫裡已有的類別）
+    const metaSubs = ref([]);
+    async function loadMeta() {
+      try { metaSubs.value = (await api('/api/items/meta')).subcategories || []; } catch { /* 非必要 */ }
+    }
+
     // ───── 明細操作 ─────
     function addBlank(category) {
       form.items.push(toLine({ category, qty: 1, unit_price: 0, unit: '式', cost_price: 0 }));
@@ -141,15 +186,8 @@ export default {
 
     function remove(it) { form.items.splice(form.items.indexOf(it), 1); }
 
-    // 只在同一個分類內上下移動
-    function move(it, dir) {
-      const same = form.items.filter((i) => i.category === it.category);
-      const j = same.indexOf(it) + dir;
-      if (j < 0 || j >= same.length) return;
-      const a = form.items.indexOf(it);
-      const b = form.items.indexOf(same[j]);
-      [form.items[a], form.items[b]] = [form.items[b], form.items[a]];
-    }
+    // 上下箭頭（拖曳的備援）：只在同一區內移動
+    function move(it, dir) { stepLine(form.items, it, dir); }
 
     // ───── 把「自訂」的明細存入品項庫（admin；自訂明細預設不會進品項庫）─────
     async function saveToLibrary(it) {
@@ -168,8 +206,31 @@ export default {
     }
 
     // ───── 品項搜尋帶入 ─────
+    // 記住每一區上次選的類別（同一次編輯期間）
+    const lastSub = { equipment: '', labor: '' };
+
     function openPicker(category) {
-      picker.value = { category, mode: 'items', q: '', results: [], mult: {}, loading: false, added: 0 };
+      picker.value = {
+        category, mode: 'items', q: '', sub: lastSub[category] || '', cats: [], uncat: 0,
+        results: [], total: 0, mult: {}, loading: false, added: 0,
+      };
+      loadPickerCats();
+      searchPicker();
+    }
+
+    async function loadPickerCats() {
+      const p = picker.value;
+      try {
+        const r = await api('/api/items/categories?category=' + p.category);
+        p.cats = r.categories;
+        p.uncat = r.uncategorized;
+        // 上次選的類別已經沒有品項了，就回到「全部類別」
+        if (p.sub && p.sub !== '__none__' && !r.categories.some((c) => c.name === p.sub)) p.sub = '';
+      } catch { /* 下拉不重要，失敗就只剩搜尋 */ }
+    }
+
+    function onPickerSub() {
+      lastSub[picker.value.category] = picker.value.sub;
       searchPicker();
     }
 
@@ -180,20 +241,26 @@ export default {
     }
 
     let ptimer = null;
-    function onPickerSearch() { clearTimeout(ptimer); ptimer = setTimeout(searchPicker, 250); }
+    function onPickerSearch() { clearTimeout(ptimer); ptimer = setTimeout(() => searchPicker(), 250); }
 
-    async function searchPicker() {
+    // more = true：接在目前結果後面再載入一頁（「顯示更多」）
+    async function searchPicker(more) {
       const p = picker.value;
       if (!p) return;
       p.loading = true;
       try {
-        const qs = new URLSearchParams({ limit: 30 });
+        const qs = new URLSearchParams({ limit: 30, offset: more ? p.results.length : 0 });
         if (p.q.trim()) qs.set('q', p.q.trim());
         if (p.mode === 'bundles') {
-          p.results = (await api('/api/bundles?' + qs)).bundles;
+          const r = await api('/api/bundles?' + qs);
+          p.results = more ? p.results.concat(r.bundles) : r.bundles;
+          p.total = r.total;
         } else {
           qs.set('category', p.category);
-          p.results = (await api('/api/items?' + qs)).items;
+          if (p.sub) qs.set('subcategory', p.sub);
+          const r = await api('/api/items?' + qs);
+          p.results = more ? p.results.concat(r.items) : r.items;
+          p.total = r.total;
         }
       } catch (e) { toast(e.message); }
       p.loading = false;
@@ -394,7 +461,8 @@ export default {
       data, form, dirty, saving, picker, editable, canCost, sections: SECTIONS,
       fmt, QUOTE_STATUS, QUOTE_STATUS_CLASS,
       lineAmount, linesOf, sumEq, sumLb, subtotal, discountInvalid, discountPct, subtotalChanged, finalShown, T, margin,
-      onFinal, addBlank, remove, move, openPicker, setPickerMode, onPickerSearch, addFromItem, addBundle,
+      onFinal, addBlank, remove, move, openPicker, setPickerMode, onPickerSearch, onPickerSub, searchPicker, addFromItem, addBundle,
+      viewMode, rowGrid, setList, metaSubs,
       save, send, deleteDraft, copyNew, adopt, voidQuote,
       openView, previewDraft, copyLink, stopShare, openShareDlg, saveShare, exportExcel, saveToLibrary, acctText,
       isAdmin, shareDlg, shareExpiryText, SHARE_LABEL, SHARE_CLASS, today, ymd,
@@ -448,73 +516,100 @@ export default {
       </div>
     </div>
 
-    <!-- 明細：設備 / 安裝工資 -->
-    <section v-for="sec in sections" :key="sec.key" class="mt-5">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <h3 class="font-bold">{{ sec.label }}（小計 {{ fmt(sec.key === 'equipment' ? T.eq : T.lb) }}）</h3>
-        <div v-if="editable" class="flex gap-2">
-          <button class="btn" @click="openPicker(sec.key)">＋ 從品項庫加入</button>
-          <button class="btn" @click="addBlank(sec.key)">＋ 自訂</button>
+    <!-- 明細（左）＋ 金額與報價資訊（右，電腦版固定在畫面上） -->
+    <div class="mt-4 md:grid md:grid-cols-[minmax(0,1fr)_22rem] md:gap-4 md:items-start">
+      <div class="min-w-0">
+        <!-- 顯示密度 -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs text-gray-400">
+            <template v-if="editable">拖曳左邊的 ⋮⋮ 調整順序，也可以拖到另一區（會自動改分類）</template>
+          </span>
+          <div class="inline-flex rounded-lg border overflow-hidden text-xs bg-white">
+            <button class="px-3 py-1.5" :class="viewMode === 'compact' ? 'bg-blue-600 text-white' : ''" @click="viewMode = 'compact'">精簡</button>
+            <button class="px-3 py-1.5" :class="viewMode === 'detail' ? 'bg-blue-600 text-white' : ''" @click="viewMode = 'detail'">詳細</button>
+          </div>
         </div>
-      </div>
 
-      <div class="space-y-2">
-        <template v-if="editable">
-          <div v-for="it in linesOf(sec.key)" :key="it._k" class="card">
-            <div class="flex items-start gap-2">
-              <div class="flex-1 min-w-0 space-y-2">
-                <input v-model="it.name" class="inp" placeholder="品名">
-                <div class="grid grid-cols-3 md:grid-cols-4 gap-2">
-                  <label class="text-xs text-gray-500">數量
-                    <input v-model="it.qty" type="number" inputmode="decimal" min="0" step="any" class="inp"></label>
-                  <label class="text-xs text-gray-500">單位
-                    <input v-model="it.unit" class="inp"></label>
-                  <label class="text-xs text-gray-500">單價
-                    <input v-model="it.unit_price" type="number" inputmode="numeric" min="0" class="inp"></label>
-                  <div class="text-xs text-gray-500 col-span-3 md:col-span-1">金額
-                    <div class="text-base font-semibold text-gray-800 pt-1">{{ fmt(lineAmount(it)) }}</div></div>
+        <section v-for="sec in sections" :key="sec.key" class="mt-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <h3 class="font-bold">{{ sec.label }}（小計 {{ fmt(sec.key === 'equipment' ? T.eq : T.lb) }}）</h3>
+            <div v-if="editable" class="flex gap-2">
+              <button class="btn" @click="openPicker(sec.key)">＋ 從品項庫加入</button>
+              <button class="btn" @click="addBlank(sec.key)">＋ 自訂</button>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-lg border">
+            <!-- 欄位標題（電腦版） -->
+            <div v-if="editable" class="hidden md:grid gap-x-1 px-1 py-1 text-xs text-gray-500 bg-gray-50 border-b rounded-t-lg" :class="rowGrid">
+              <span></span><span>類別</span><span>品名</span><span class="text-right">數量</span><span>單位</span>
+              <span class="text-right">單價</span><span class="text-right">金額</span>
+              <span v-if="canCost" class="text-right">成本單價</span><span></span>
+            </div>
+
+            <div class="relative">
+              <div :ref="(el) => setList(sec.key, el)" :data-cat="sec.key" class="min-h-[2.5rem]">
+                <div v-for="it in linesOf(sec.key)" :key="it._k" class="line-row border-b last:border-b-0">
+
+                  <!-- 編輯：一列一項（手機會自動排成兩行） -->
+                  <template v-if="editable">
+                    <div class="grid grid-cols-12 gap-x-1 gap-y-0.5 items-center px-1 py-1" :class="rowGrid">
+                      <span class="drag-handle order-1 col-span-1 md:order-none md:col-span-1" title="拖曳排序">⋮⋮</span>
+                      <input v-model="it.subcategory" list="dl-quote-sub" placeholder="類別" class="cell hidden md:block md:order-none">
+                      <input v-model="it.name" placeholder="品名" class="cell order-2 col-span-8 md:order-none md:col-span-1">
+                      <input v-model="it.qty" type="number" inputmode="decimal" min="0" step="any" placeholder="數量" class="cell text-right order-4 col-span-3 md:order-none md:col-span-1">
+                      <input v-model="it.unit" placeholder="單位" class="cell order-5 col-span-2 md:order-none md:col-span-1">
+                      <input v-model="it.unit_price" type="number" inputmode="numeric" min="0" placeholder="單價" class="cell text-right order-6 col-span-4 md:order-none md:col-span-1">
+                      <div class="text-right font-medium pr-1 order-7 col-span-3 md:order-none md:col-span-1">{{ fmt(lineAmount(it)) }}</div>
+                      <input v-if="canCost" v-model="it.cost_price" type="number" inputmode="numeric" min="0" placeholder="成本" class="cell text-right text-gray-600 order-8 col-span-3 md:order-none md:col-span-1">
+                      <div class="flex items-center justify-end order-3 col-span-3 md:order-none md:col-span-1">
+                        <button class="px-1.5 py-1 text-gray-500 hover:text-blue-600 whitespace-nowrap" :title="it.open ? '收合' : '規格、備註與更多設定'" @click="it.open = !it.open">{{ (it.spec || it.note) ? '📝' : '' }}{{ it.open ? '▴' : '▾' }}</button>
+                        <button class="px-1.5 py-1 text-red-500" aria-label="刪除" @click="remove(it)">✕</button>
+                      </div>
+                    </div>
+
+                    <div v-if="it.open" class="px-2 pb-2 pt-2 bg-gray-50 border-t grid gap-2 md:grid-cols-2 text-sm">
+                      <label class="md:hidden">類別
+                        <input v-model="it.subcategory" list="dl-quote-sub" class="inp mt-1"></label>
+                      <label>規格說明（可多行）
+                        <textarea v-model="it.spec" rows="3" class="inp mt-1"></textarea></label>
+                      <label>備註（可多行）
+                        <textarea v-model="it.note" rows="3" class="inp mt-1"></textarea></label>
+                      <div class="md:col-span-2 flex flex-wrap items-center gap-4 text-xs">
+                        <button class="text-gray-600 py-1" @click="move(it, -1)">↑ 上移</button>
+                        <button class="text-gray-600 py-1" @click="move(it, 1)">↓ 下移</button>
+                        <button v-if="isAdmin && !it.item_id" class="text-blue-600 py-1" @click="saveToLibrary(it)">存入品項庫</button>
+                        <span v-if="it.item_id" class="text-gray-400">已連結品項庫</span>
+                      </div>
+                    </div>
+                    <div v-else-if="viewMode === 'detail' && (it.spec || it.note)" class="px-9 pb-1.5 text-xs text-gray-500 whitespace-pre-line line-clamp-2">{{ it.spec }}<span v-if="it.note" class="text-gray-400">{{ it.spec ? '　' : '' }}備註：{{ it.note }}</span></div>
+                  </template>
+
+                  <!-- 已鎖定：唯讀 -->
+                  <template v-else>
+                    <div class="grid grid-cols-12 md:grid-cols-[7rem_minmax(0,1fr)_6rem_6.5rem_6.5rem] gap-x-2 gap-y-0 px-2 py-1.5 text-sm items-baseline">
+                      <span class="hidden md:block text-gray-500 truncate">{{ it.subcategory }}</span>
+                      <span class="col-span-12 md:col-span-1 font-medium break-words">{{ it.name }}</span>
+                      <span class="col-span-4 md:col-span-1 md:text-right text-gray-500">{{ Number(it.qty) }} {{ it.unit }}</span>
+                      <span class="col-span-4 md:col-span-1 text-right text-gray-500">{{ fmt(it.unit_price) }}</span>
+                      <span class="col-span-4 md:col-span-1 text-right font-semibold">{{ fmt(lineAmount(it)) }}</span>
+                    </div>
+                    <div v-if="viewMode === 'detail' && (it.spec || it.note)" class="px-2 md:pl-[7.5rem] pb-1.5 text-xs text-gray-500 whitespace-pre-line">{{ it.spec }}<template v-if="it.note"><br v-if="it.spec">備註：{{ it.note }}</template></div>
+                  </template>
                 </div>
               </div>
-              <div class="flex flex-col text-gray-500">
-                <button class="px-2 py-1" @click="move(it, -1)" aria-label="上移">↑</button>
-                <button class="px-2 py-1" @click="move(it, 1)" aria-label="下移">↓</button>
-                <button class="px-2 py-1 text-red-500" @click="remove(it)" aria-label="刪除">✕</button>
+              <div v-if="!linesOf(sec.key).length" class="absolute inset-0 flex items-center justify-center text-sm text-gray-400 pointer-events-none px-2 text-center">
+                尚無{{ sec.label }}項目<template v-if="editable">，可從品項庫加入，或把另一區的項目拖過來</template>
               </div>
             </div>
-            <button class="text-xs text-blue-600 mt-2" @click="it.open = !it.open">{{ it.open ? '收合' : '類別 / 規格 / 備註' }}</button>
-            <button v-if="isAdmin && !it.item_id" class="text-xs text-blue-600 mt-2 ml-4" @click="saveToLibrary(it)">存入品項庫</button>
-            <div v-if="it.open" class="mt-2 space-y-2">
-              <input v-model="it.subcategory" class="inp" placeholder="類別（例：DVR、Camera）">
-              <textarea v-model="it.spec" rows="3" class="inp" placeholder="規格說明（可多行）"></textarea>
-              <input v-model="it.note" class="inp" placeholder="備註">
-              <label v-if="canCost" class="text-xs text-gray-500 block">成本單價（內部，客戶看不到）
-                <input v-model="it.cost_price" type="number" inputmode="numeric" min="0" class="inp"></label>
-            </div>
-            <div v-else-if="it.spec" class="text-xs text-gray-500 mt-1 line-clamp-2 whitespace-pre-line">{{ it.spec }}</div>
           </div>
-        </template>
-
-        <template v-else>
-          <div v-for="it in linesOf(sec.key)" :key="it._k" class="card">
-            <div class="flex justify-between gap-2">
-              <div class="min-w-0">
-                <div v-if="it.subcategory" class="text-xs text-gray-500">{{ it.subcategory }}</div>
-                <div class="font-medium break-words">{{ it.name }}</div>
-              </div>
-              <div class="font-semibold shrink-0">{{ fmt(lineAmount(it)) }}</div>
-            </div>
-            <div class="text-xs text-gray-500">{{ it.qty }} {{ it.unit }} × {{ fmt(it.unit_price) }}</div>
-            <div v-if="it.spec" class="text-xs text-gray-500 whitespace-pre-line mt-1">{{ it.spec }}</div>
-            <div v-if="it.note" class="text-xs text-gray-400 mt-1">備註：{{ it.note }}</div>
-          </div>
-        </template>
-
-        <p v-if="!linesOf(sec.key).length" class="text-sm text-gray-400">尚無{{ sec.label }}項目</p>
+        </section>
+        <datalist id="dl-quote-sub"><option v-for="v in metaSubs" :value="v"></option></datalist>
       </div>
-    </section>
 
+      <aside class="mt-5 md:mt-0 flex flex-col gap-4 md:sticky md:top-14 md:max-h-[calc(100vh-8rem)] md:overflow-y-auto md:overflow-x-hidden">
     <!-- 報價資訊 -->
-    <div class="card mt-5 space-y-3 text-sm">
+    <div class="card space-y-3 text-sm md:order-2">
       <h3 class="font-bold">報價資訊</h3>
       <label class="block">有效期限
         <input v-model="form.valid_until" type="date" :disabled="!editable" class="inp mt-1 md:w-60"></label>
@@ -523,7 +618,7 @@ export default {
       <label class="block">內部備註（客戶看不到）
         <input v-model="form.note" :disabled="!editable" class="inp mt-1"></label>
       <label v-if="isAdmin" class="block">匯款帳戶顯示（只有管理者能設定；送出後不能再改，要改請複製為新版本）
-        <select v-model="form.bank_display" :disabled="!editable" class="inp mt-1 md:w-96">
+        <select v-model="form.bank_display" :disabled="!editable" class="inp mt-1 min-w-0 max-w-full">
           <option value="both">兩個帳戶都顯示</option>
           <option value="1">只顯示{{ acctText(0) }}</option>
           <option value="2">只顯示{{ acctText(1) }}</option>
@@ -531,7 +626,7 @@ export default {
     </div>
 
     <!-- 金額 -->
-    <div class="card mt-5 text-sm">
+    <div class="card text-sm md:order-1">
       <h3 class="font-bold mb-2">金額</h3>
       <div class="space-y-1">
         <div class="flex justify-between"><span class="text-gray-500">設備小計</span><span>{{ fmt(T.eq) }}</span></div>
@@ -568,6 +663,9 @@ export default {
         <div class="flex justify-between"><span>毛利（專案價 − 成本）</span><span>{{ fmt(margin.gross) }}</span></div>
         <div class="flex justify-between"><span>毛利率</span><span>{{ margin.rate === null ? '—' : (margin.rate * 100).toFixed(1) + '%' }}</span></div>
       </div>
+    </div>
+
+      </aside>
     </div>
 
     <!-- 固定在底部：總計與儲存 -->
@@ -624,6 +722,11 @@ export default {
         </div>
         <input v-model="picker.q" @input="onPickerSearch" class="inp"
                :placeholder="picker.mode === 'bundles' ? '搜尋套組名稱' : '搜尋名稱、品牌、型號、類別（可輸入多個關鍵字）'">
+        <select v-if="picker.mode === 'items'" v-model="picker.sub" class="inp mt-2" @change="onPickerSub">
+          <option value="">全部類別</option>
+          <option v-for="c in picker.cats" :key="c.name" :value="c.name">{{ c.name }}（{{ c.count }}）</option>
+          <option v-if="picker.uncat" value="__none__">（未分類）（{{ picker.uncat }}）</option>
+        </select>
         <div class="mt-3 flex-1 overflow-y-auto divide-y border rounded-lg">
           <template v-if="picker.mode === 'items'">
           <button v-for="it in picker.results" :key="it.id" class="block w-full text-left px-3 py-3 hover:bg-gray-50 active:bg-blue-50"
@@ -657,6 +760,7 @@ export default {
             </div>
           </template>
 
+          <button v-if="picker.results.length < picker.total" class="block w-full py-3 text-center text-blue-600" :disabled="picker.loading" @click="searchPicker(true)">顯示更多（還有 {{ picker.total - picker.results.length }} 項）</button>
           <p v-if="!picker.results.length && !picker.loading" class="px-3 py-6 text-center text-gray-400">{{ picker.mode === 'bundles' ? '沒有符合的套組' : '沒有符合的品項' }}</p>
         </div>
         <p class="text-xs text-gray-400 mt-2">品項：點一下就加入一項。套組：先填套數（預設 1），再按「加入」。可連續加入，加完按「完成」。</p>

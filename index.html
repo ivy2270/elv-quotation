@@ -7,6 +7,7 @@
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
 <script src="https://cdn.jsdelivr.net/npm/vue@3.4.38/dist/vue.global.prod.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <style type="text/tailwindcss">
   @layer components {
@@ -18,6 +19,9 @@
     .modal-wrap { @apply fixed inset-0 bg-black/40 z-20 md:flex md:items-center md:justify-center md:p-4; }
     .modal-box { @apply bg-white w-full h-full overflow-y-auto p-4 md:h-auto md:max-h-[90vh] md:max-w-2xl md:rounded-xl md:p-6 md:shadow-xl; }
     .card { @apply bg-white rounded-xl shadow-sm border p-3; }
+    /* 報價明細的表格式輸入欄：平常像文字，滑過或點選才顯示邊框（手機字級 16px，iPhone 才不會自動放大畫面） */
+    .cell { @apply w-full border border-transparent hover:border-gray-300 focus:border-blue-500 focus:bg-white rounded px-1.5 py-1 bg-transparent text-base md:text-sm; }
+    .drag-handle { @apply cursor-grab active:cursor-grabbing text-gray-400 select-none text-center leading-none py-2; touch-action: none; }
   }
   [v-cloak] { display: none; }
   /* 報價編輯頁的固定列：手機停在底部分頁列上方，電腦貼齊底部 */

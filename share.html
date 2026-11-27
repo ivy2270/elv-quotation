@@ -81,6 +81,8 @@ createApp({
     });
 
     const company = computed(() => (v.value && v.value.company) || {});
+    // 有折讓才用「專案價」；沒有折讓就是「總價」
+    const hasDiscount = computed(() => !!v.value && v.value.totals.discount_amount > 0);
 
     // 收款帳戶：新版公司資訊是 accounts（兩組）；舊的快照只有單一組 bank_*，視為帳戶一
     const accountsOf = (c) => {
@@ -97,7 +99,7 @@ createApp({
         .filter((a) => (a.bank_name || a.bank_account) && (mode === 'both' || String(a.no) === mode));
     });
 
-    return { v, error, expired, sections, company, banks, n, dt, ymd, mode: token ? 'public' : 'internal' };
+    return { v, error, expired, sections, company, hasDiscount, banks, n, dt, ymd, mode: token ? 'public' : 'internal' };
   },
   template: `
   <div v-if="error" class="max-w-xl mx-auto mt-24 px-4 text-center text-gray-600">{{ error }}</div>
@@ -165,7 +167,7 @@ createApp({
               <th class="border px-2 py-1 text-right w-16">數量</th>
               <th class="border px-2 py-1 text-right w-20">單價</th>
               <th class="border px-2 py-1 text-right w-24">金額</th>
-              <th class="border px-2 py-1 text-left w-24">備註</th>
+              <th class="border px-2 py-1 text-left w-32">備註</th>
             </tr>
           </thead>
           <template v-for="sec in sections" :key="sec.key">
@@ -200,11 +202,11 @@ createApp({
           <tr v-if="v.show_discount_line && v.totals.discount_amount > 0">
             <td class="px-2 py-0.5 text-gray-600">優惠折讓</td><td class="px-2 py-0.5 text-right">−{{ n(v.totals.discount_amount) }}</td></tr>
           <tr v-if="v.invoice_flag">
-            <td class="px-2 py-0.5 text-gray-600">專案價（未稅）</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.net_amount) }}</td></tr>
+            <td class="px-2 py-0.5 text-gray-600">{{ hasDiscount ? '專案價' : '總價' }}（未稅）</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.net_amount) }}</td></tr>
           <tr v-if="v.invoice_flag">
             <td class="px-2 py-0.5 text-gray-600">營業稅 5%</td><td class="px-2 py-0.5 text-right">{{ n(v.totals.tax_amount) }}</td></tr>
           <tr class="border-t-2 border-gray-800 text-base font-bold">
-            <td class="px-2 py-1">{{ v.invoice_flag ? '含稅總計' : '專案價（未稅）' }}</td>
+            <td class="px-2 py-1">{{ v.invoice_flag ? '含稅總計' : (hasDiscount ? '專案價' : '總價') + '（未稅）' }}</td>
             <td class="px-2 py-1 text-right">NT$ {{ n(v.invoice_flag ? v.totals.total_amount : v.totals.net_amount) }}</td></tr>
         </table>
       </div>
