@@ -1,9 +1,11 @@
 import { store, api, toast, fmt } from '../store.js';
+import ItemPicker from '../item-picker.js';
 
 const { ref, reactive, computed, onMounted } = Vue;
 
 export default {
   name: 'BundlesPage',
+  components: { ItemPicker },
   setup() {
     const isAdmin = computed(() => store.user && store.user.role === 'admin');
 
@@ -19,6 +21,8 @@ export default {
     const edit = ref(null);
     const editError = ref('');
     const saving = ref(false);
+    const pickerOpen = ref(false); // 品項搜尋視窗（與報價單相同的設計）
+    const pickerAdded = ref(0);
 
     const catLabel = (c) => (c === 'equipment' ? '設備' : '安裝工資');
 
@@ -57,39 +61,29 @@ export default {
     async function openEdit(b) {
       editError.value = '';
       if (!b) {
-        edit.value = { id: null, name: '', note: '', active: 1, members: [], q: '', results: [] };
+        edit.value = { id: null, name: '', note: '', active: 1, members: [] };
         return;
       }
       try {
         const d = await api('/api/bundles/' + b.id);
         edit.value = {
-          id: b.id, name: d.bundle.name, note: d.bundle.note, active: d.bundle.active, q: '', results: [],
+          id: b.id, name: d.bundle.name, note: d.bundle.note, active: d.bundle.active,
           members: d.items.map((m) => ({
-            item_id: m.item_id, name: m.name, unit: m.unit, unit_price: m.unit_price, qty: m.qty, active: m.active,
+            item_id: m.item_id, category: m.category, name: m.name, unit: m.unit, unit_price: m.unit_price, qty: m.qty, active: m.active,
           })),
         };
       } catch (e) { toast(e.message); }
-    }
-
-    let stimer = null;
-    function onMemberSearch() { clearTimeout(stimer); stimer = setTimeout(searchMember, 250); }
-
-    async function searchMember() {
-      const e = edit.value;
-      if (!e) return;
-      if (!e.q.trim()) { e.results = []; return; }
-      try {
-        const p = new URLSearchParams({ limit: 8, q: e.q.trim() });
-        e.results = (await api('/api/items?' + p)).items;
-      } catch (err) { toast(err.message); }
     }
 
     function addMember(it) {
       const e = edit.value;
       const found = e.members.find((m) => m.item_id === it.id);
       if (found) found.qty = Number(found.qty) + 1;
-      else e.members.push({ item_id: it.id, name: it.name, unit: it.unit, unit_price: it.unit_price, qty: 1, active: 1 });
+      else e.members.push({ item_id: it.id, category: it.category, name: it.name, unit: it.unit, unit_price: it.unit_price, qty: 1, active: 1 });
+      pickerAdded.value += 1;
     }
+
+    function openPicker() { pickerAdded.value = 0; pickerOpen.value = true; }
 
     function removeMember(m) { edit.value.members.splice(edit.value.members.indexOf(m), 1); }
 
@@ -121,9 +115,9 @@ export default {
     onMounted(load);
 
     return {
-      isAdmin, list, total, limit, offset, q, showInactive, loading, open, edit, editError, saving, memberSum,
+      isAdmin, list, total, limit, offset, q, showInactive, loading, open, edit, editError, saving, memberSum, pickerOpen, pickerAdded,
       fmt, catLabel,
-      onSearch, reload, page, toggleOpen, toggleActive, openEdit, onMemberSearch, addMember, removeMember, saveEdit,
+      onSearch, reload, page, toggleOpen, toggleActive, openEdit, openPicker, addMember, removeMember, saveEdit,
     };
   },
   template: `
@@ -197,28 +191,19 @@ export default {
             <div class="space-y-2">
               <div v-for="m in edit.members" :key="m.item_id" class="border rounded-lg p-2 flex items-center gap-2" :class="{ 'bg-gray-50': !m.active }">
                 <div class="min-w-0 flex-1">
-                  <div class="break-words">{{ m.name }}<span v-if="!m.active" class="text-xs text-amber-600 ml-1">品項已停用，加入報價時會略過</span></div>
+                  <div class="break-words"><span v-if="m.category" class="text-xs text-gray-400">{{ catLabel(m.category) }}</span> {{ m.name }}<span v-if="!m.active" class="text-xs text-amber-600 ml-1">品項已停用，加入報價時會略過</span></div>
                   <div class="text-xs text-gray-500">{{ fmt(m.unit_price) }} / {{ m.unit }}</div>
                 </div>
                 <label class="text-xs text-gray-500">數量
                   <input v-model="m.qty" type="number" inputmode="decimal" min="0" step="any" class="inp w-20 px-2 py-1"></label>
                 <button class="text-red-500 px-2 py-1" @click="removeMember(m)" aria-label="移除">✕</button>
               </div>
-              <p v-if="!edit.members.length" class="text-gray-400">尚未加入品項，請在下方搜尋後點選</p>
+              <p v-if="!edit.members.length" class="text-gray-400">尚未加入品項，請按下方「從品項庫加入」</p>
             </div>
           </div>
 
           <div>
-            <input v-model="edit.q" @input="onMemberSearch" class="inp" placeholder="搜尋要加入的品項（名稱、品牌、型號）">
-            <div v-if="edit.results.length" class="border rounded-lg mt-1 max-h-56 overflow-y-auto divide-y">
-              <button v-for="it in edit.results" :key="it.id" class="block w-full text-left px-3 py-2 hover:bg-gray-50 active:bg-blue-50" @click="addMember(it)">
-                <div class="flex justify-between gap-2">
-                  <span class="min-w-0 break-words"><span class="text-xs text-gray-400">{{ catLabel(it.category) }}</span> {{ it.name }}</span>
-                  <span class="shrink-0 text-gray-600">{{ fmt(it.unit_price) }} / {{ it.unit }}</span>
-                </div>
-              </button>
-            </div>
-            <p class="text-xs text-gray-400 mt-1">點品項即加入；已在套組裡的品項再點一次，數量會 +1。</p>
+            <button class="btn w-full" @click="openPicker">＋ 從品項庫加入</button>
           </div>
         </div>
         <p v-if="editError" class="text-sm text-red-600 mt-3">{{ editError }}</p>
@@ -228,6 +213,8 @@ export default {
         </div>
       </div>
     </div>
+
+    <item-picker v-if="pickerOpen" :added="pickerAdded" @pick="addMember" @close="pickerOpen = false" />
   </div>
   `,
 };

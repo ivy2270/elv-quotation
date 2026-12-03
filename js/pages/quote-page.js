@@ -190,19 +190,59 @@ export default {
     function move(it, dir) { stepLine(form.items, it, dir); }
 
     // ───── 把「自訂」的明細存入品項庫（admin；自訂明細預設不會進品項庫）─────
+    async function createLibraryItem(it) {
+      const body = {
+        category: it.category, subcategory: it.subcategory, name: it.name, spec: it.spec,
+        unit: it.unit || '式', unit_price: Number(it.unit_price) || 0,
+      };
+      if (canCost.value) body.cost_price = Number(it.cost_price) || 0;
+      const r = await api('/api/items', { method: 'POST', body: JSON.stringify(body) });
+      it.item_id = r.item.id; // 這一行從此連結到品項庫的品項；記得儲存報價單
+    }
+
     async function saveToLibrary(it) {
       if (!it.name.trim()) { toast('請先填寫品名'); return; }
       if (!confirm(`把「${it.name}」存入品項庫？之後報價就可以直接搜尋使用。`)) return;
       try {
-        const body = {
-          category: it.category, subcategory: it.subcategory, name: it.name, spec: it.spec,
-          unit: it.unit || '式', unit_price: Number(it.unit_price) || 0,
-        };
-        if (canCost.value) body.cost_price = Number(it.cost_price) || 0;
-        const r = await api('/api/items', { method: 'POST', body: JSON.stringify(body) });
-        it.item_id = r.item.id; // 這一行從此連結到品項庫的品項；記得儲存報價單
+        await createLibraryItem(it);
         toast('已存入品項庫（記得儲存報價單）');
       } catch (e) { toast(e.message); }
+    }
+
+    // ───── 把這份報價單的品項存成套組（admin）─────
+    // 套組只記「品項庫的品項 + 數量」，單價永遠跟品項庫一致；沒連結品項庫的自訂品項要先決定：存入品項庫，或略過。
+    const bundleDlg = ref(null);
+    const bundleLines = () => form.items.filter((it) => it.name.trim() && Number(it.qty) > 0);
+
+    function openBundleDlg() {
+      const lines = bundleLines();
+      if (!lines.length) { toast('報價單沒有可存入套組的品項'); return; }
+      const custom = lines.filter((it) => !it.item_id).map((it) => it.name);
+      bundleDlg.value = {
+        name: '', note: '', total: lines.length, custom,
+        mode: custom.length && editable.value ? 'library' : 'skip', // library：先存入品項庫；skip：略過自訂品項
+        error: '', saving: false,
+      };
+    }
+
+    async function saveBundle() {
+      const d = bundleDlg.value;
+      d.error = '';
+      if (!d.name.trim()) { d.error = '請輸入套組名稱'; return; }
+      d.saving = true;
+      try {
+        const lines = bundleLines();
+        if (d.mode === 'library') {
+          for (const it of lines.filter((l) => !l.item_id)) await createLibraryItem(it);
+        }
+        const items = lines.filter((l) => l.item_id).map((l) => ({ item_id: l.item_id, qty: Number(l.qty) }));
+        if (!items.length) { d.error = '沒有已連結品項庫的品項可以存入套組'; d.saving = false; return; }
+        await api('/api/bundles', { method: 'POST', body: JSON.stringify({ name: d.name, note: d.note, items }) });
+        const linkedNow = d.mode === 'library' && d.custom.length && editable.value;
+        bundleDlg.value = null;
+        toast(`已存成套組（${items.length} 項）` + (linkedNow ? '；自訂品項已存入品項庫，記得儲存報價單' : ''));
+      } catch (e) { d.error = e.message; }
+      d.saving = false;
     }
 
     // ───── 品項搜尋帶入 ─────
@@ -464,7 +504,7 @@ export default {
       onFinal, addBlank, remove, move, openPicker, setPickerMode, onPickerSearch, onPickerSub, searchPicker, addFromItem, addBundle,
       viewMode, rowGrid, setList, metaSubs,
       save, send, deleteDraft, copyNew, adopt, voidQuote,
-      openView, previewDraft, copyLink, stopShare, openShareDlg, saveShare, exportExcel, saveToLibrary, acctText,
+      openView, previewDraft, copyLink, stopShare, openShareDlg, saveShare, exportExcel, saveToLibrary, acctText, bundleDlg, openBundleDlg, saveBundle,
       isAdmin, shareDlg, shareExpiryText, SHARE_LABEL, SHARE_CLASS, today, ymd,
     };
   },
@@ -488,6 +528,7 @@ export default {
       <div v-if="!editable" class="flex flex-wrap gap-2 mt-3">
         <button class="btn" @click="openView">列印 / PDF</button>
         <button v-if="isAdmin" class="btn" @click="exportExcel">下載 Excel</button>
+        <button v-if="isAdmin" class="btn" @click="openBundleDlg">存為套組</button>
         <button v-if="data.quote.share_token" class="btn" @click="copyLink">複製分享連結</button>
         <button class="btn" @click="copyNew">複製為新版本</button>
         <button v-if="(data.quote.status === 'sent' || data.quote.status === 'accepted') && !data.quote.is_adopted"
@@ -512,6 +553,7 @@ export default {
       <div v-if="editable" class="mt-3 flex items-center gap-5">
         <button class="text-sm text-blue-600 py-1" @click="previewDraft">預覽客戶版面</button>
         <button v-if="isAdmin" class="text-sm text-blue-600 py-1" @click="exportExcel">下載 Excel</button>
+        <button v-if="isAdmin" class="text-sm text-blue-600 py-1" @click="openBundleDlg">存為套組</button>
         <button class="text-sm text-red-600 py-1" @click="deleteDraft">刪除此草稿</button>
       </div>
     </div>
@@ -764,6 +806,37 @@ export default {
           <p v-if="!picker.results.length && !picker.loading" class="px-3 py-6 text-center text-gray-400">{{ picker.mode === 'bundles' ? '沒有符合的套組' : '沒有符合的品項' }}</p>
         </div>
         <p class="text-xs text-gray-400 mt-2">品項：點一下就加入一項。套組：先填套數（預設 1），再按「加入」。可連續加入，加完按「完成」。</p>
+      </div>
+    </div>
+
+    <!-- 存為套組 -->
+    <div v-if="bundleDlg" class="modal-wrap" @click.self="bundleDlg = null">
+      <div class="modal-box">
+        <h2 class="text-lg font-bold mb-4">存為套組</h2>
+        <div class="grid gap-3 text-sm">
+          <label>套組名稱 *<input v-model="bundleDlg.name" class="inp mt-1" placeholder="例：單支攝影機含線與安裝"></label>
+          <label>備註<input v-model="bundleDlg.note" class="inp mt-1"></label>
+          <p class="text-gray-600">共 {{ bundleDlg.total }} 項明細會依目前畫面的數量存入（數量為 0 或沒填品名的會略過）。套組不記價格，加入報價時一律用品項庫當下的價格。</p>
+
+          <div v-if="bundleDlg.custom.length" class="border border-amber-300 bg-amber-50 rounded-lg p-3">
+            <div class="font-medium text-amber-800">有 {{ bundleDlg.custom.length }} 項是自訂品項，還沒存入品項庫</div>
+            <div class="text-xs text-amber-800 mt-1 break-words">{{ bundleDlg.custom.join('、') }}</div>
+            <label class="flex items-start gap-2 mt-2">
+              <input type="radio" value="library" v-model="bundleDlg.mode" :disabled="!editable" class="mt-1">
+              <span>一併存入品項庫（用目前的名稱、規格、單價建立新品項），再放進套組<span v-if="!editable" class="text-gray-500">（已鎖定的報價單不能選，避免品項庫出現重複品項）</span></span>
+            </label>
+            <label class="flex items-start gap-2 mt-1">
+              <input type="radio" value="skip" v-model="bundleDlg.mode" class="mt-1">
+              <span>略過這些自訂品項，只存已連結品項庫的</span>
+            </label>
+            <p class="text-xs text-gray-500 mt-2">想先調整再決定，可以取消，回到明細用各行的「存入品項庫」。</p>
+          </div>
+        </div>
+        <p v-if="bundleDlg.error" class="text-sm text-red-600 mt-3">{{ bundleDlg.error }}</p>
+        <div class="flex justify-end gap-2 mt-5">
+          <button class="btn" @click="bundleDlg = null">取消</button>
+          <button class="btn btn-primary" :disabled="bundleDlg.saving" @click="saveBundle">存成套組</button>
+        </div>
       </div>
     </div>
   </div>
